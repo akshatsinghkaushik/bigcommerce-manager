@@ -19,12 +19,6 @@ const FRAMES = '/tmp/app-gif-frames';
 const W = 1280;
 const H = 840;
 
-const shots = [
-  { name: 'boot', steps: [] },
-  { name: 'chat-answer', ask: 'Filter the products list to terrarium and tell me which products remain.' },
-  { name: 'model-panel', dialog: true },
-];
-
 rmSync(FRAMES, { recursive: true, force: true });
 mkdirSync(FRAMES, { recursive: true });
 mkdirSync(OUT, { recursive: true });
@@ -40,10 +34,9 @@ const snap = async () => {
   await page.screenshot({ path: join(FRAMES, `${String(frame).padStart(4, '0')}.png`) });
 };
 
-await snap(); // boot
+await snap();
 await page.waitForTimeout(600);
 
-// A real turn, against the mock transport: same markup, same code path.
 await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');
 await snap();
 await page.click('#send');
@@ -52,16 +45,15 @@ await snap();
 await page.waitForTimeout(1200);
 await snap();
 
-await page.click('#setup-btn');
+await page.click('#settings-btn');
 await page.waitForTimeout(500);
+await snap();
+await page.click('button[aria-label="Download Qwen3.5 9B"]');
+await page.waitForTimeout(1500);
 await snap();
 await page.keyboard.press('Escape');
-await page.waitForTimeout(300);
-await page.click('#model-btn');
-await page.waitForTimeout(500);
-await snap();
-await page.click('#check-updates').catch(() => {});
-await page.waitForTimeout(800);
+await page.click('#tab-ops');
+await page.waitForTimeout(3500);
 await snap();
 await browser.close();
 

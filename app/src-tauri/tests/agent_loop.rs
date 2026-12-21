@@ -2,14 +2,9 @@
 //! them. Runs only with BC_E2E=1, a running llama-server and a signed-in store,
 //! because it drives the control panel for real.
 
-#[path = "../src/mcp.rs"]
-mod mcp;
-#[path = "../src/live.rs"]
-mod live;
-#[path = "../src/llama.rs"]
-mod llama;
-#[path = "../src/agent.rs"]
-mod agent;
+#[path = "../src/main.rs"]
+mod app;
+use app::{agent, live, mcp};
 
 use std::path::PathBuf;
 
@@ -27,7 +22,7 @@ async fn the_model_uses_the_tools() {
         eprintln!("skipped: set BC_E2E=1 with llama-server running and a signed-in store");
         return;
     }
-    let manager = mcp::Manager::new(manager_binary(), None);
+    let manager = mcp::Manager::new(manager_binary());
     let mut history = Vec::new();
     let (reply, steps) = agent::run_turn(&manager, &mut history, "Where am I? Use bc_status and tell me the store and section.")
         .await
@@ -48,11 +43,11 @@ async fn the_model_completes_a_multi_step_action() {
     if !enabled() {
         return;
     }
-    let manager = mcp::Manager::new(manager_binary(), None);
+    let manager = mcp::Manager::new(manager_binary());
     // The Chrome profile is shared between tests, so start every run on the
     // products list; otherwise the turn inherits whatever page the last test
     // left open and has no reason to navigate.
-    let mut setup = mcp::Mcp::start(&manager_binary(), None).expect("the manager should start");
+    let mut setup = mcp::Mcp::start(&manager_binary()).expect("the manager should start");
     setup
         .call("bc_goto", serde_json::json!({ "path": "/manage/products" }))
         .expect("setup should reach the products list");
@@ -120,7 +115,7 @@ async fn the_model_reads_another_section() {
     if !enabled() {
         return;
     }
-    let manager = mcp::Manager::new(manager_binary(), None);
+    let manager = mcp::Manager::new(manager_binary());
     let mut history = Vec::new();
     let (reply, steps) = agent::run_turn(
         &manager,

@@ -4,9 +4,10 @@
 //! MCP surface is complete and that each call answers with the shape the UI
 //! expects. Only reads and reversible selections are used, so it is safe to run
 //! against a signed-in store.
+#[path = "../src/main.rs"]
+mod app;
+use app::mcp;
 
-#[path = "../src/mcp.rs"]
-mod mcp;
 
 use std::path::PathBuf;
 
@@ -49,7 +50,7 @@ fn every_tool_answers() {
         eprintln!("skipped: set BC_E2E=1 with a signed-in store");
         return;
     }
-    let mut m = mcp::Mcp::start(&manager_binary(), None).expect("the manager should start");
+    let mut m = mcp::Mcp::start(&manager_binary()).expect("the manager should start");
 
     let tools = m.tools().expect("tools/list");
     let names: Vec<&str> = tools.iter().filter_map(|t| t.get("name").and_then(Value::as_str)).collect();

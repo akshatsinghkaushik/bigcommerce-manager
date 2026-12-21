@@ -8,53 +8,126 @@
   </head>
   <body>
     <header id="titlebar">
-      <span class="brand">BigCommerce Manager</span>
+      <h1 class="brand">BigCommerce Manager</h1>
       <span id="store" class="chip"></span>
-      <span id="bridge" class="chip chip-quiet">connecting</span>
+      <span id="bridge" class="chip">connecting</span>
       <span class="spacer"></span>
-      <button id="setup-btn" class="chip chip-quiet" title="Dependencies and setup">setup</button>
-      <button id="model-btn" class="chip chip-quiet" title="Model and updates">model</button>
+      <span id="model-chip" class="chip"></span>
     </header>
     <main>
-      <aside id="timeline">
-        <div class="pane-head">Actions <span id="counts" class="muted"></span></div>
-        <ol id="steps"></ol>
+      <aside id="activity" class="pane" aria-label="Activity">
+        <div class="pane-head">
+          <div class="tabs" role="tablist" aria-label="Activity">
+            <button id="tab-actions" class="tab" role="tab" aria-selected="true" aria-controls="panel-actions">Actions <span id="counts" class="count"></span></button>
+            <button id="tab-ops" class="tab" role="tab" aria-selected="false" aria-controls="panel-ops" tabindex="-1">Operations <span id="ops-active" class="count"></span></button>
+          </div>
+        </div>
+        <div id="panel-actions" class="tab-panel" role="tabpanel" aria-labelledby="tab-actions">
+          <ol id="steps" class="steps" aria-label="Actions the agent took"></ol>
+          <p id="steps-empty" class="empty">No actions yet. Ask the agent to do something in the control panel.</p>
+        </div>
+        <div id="panel-ops" class="tab-panel" role="tabpanel" aria-labelledby="tab-ops" hidden>
+          <div id="ops" class="ops"></div>
+          <p id="ops-empty" class="empty">Nothing has run yet. Downloads, installs and model starts are listed here with their progress and logs.</p>
+        </div>
       </aside>
-      <section id="chat">
-        <div class="pane-head">Chat <span id="chat-summary" class="muted"></span></div>
-        <div id="messages"></div>
-        <form id="composer">
-          <textarea id="input" rows="1" aria-label="Ask the agent to do something in the control panel" placeholder="Ask it to do something in the control panel. Shift+Enter for a new line."></textarea>
-          <button id="send" type="submit">Send</button>
+      <section id="chat" class="pane" aria-labelledby="chat-title">
+        <div class="pane-head">
+          <h2 id="chat-title">Chat</h2>
+          <span id="chat-summary" class="muted"></span>
+          <span class="spacer"></span>
+          <button id="settings-btn" class="quiet" aria-haspopup="dialog">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2 4h12M2 8h12M2 12h12" />
+              <circle cx="6" cy="4" r="2.2" />
+              <circle cx="10.5" cy="8" r="2.2" />
+              <circle cx="5" cy="12" r="2.2" />
+            </svg>
+            Settings
+          </button>
+        </div>
+        <div id="messages" class="messages"></div>
+        <div id="model-notice" class="notice" hidden></div>
+        <form id="composer" class="composer">
+          <textarea id="input" rows="1" aria-label="Ask the agent to do something in the control panel" placeholder="Ask it to do something in the control panel"></textarea>
+          <button id="send" type="submit" class="primary">Send</button>
         </form>
       </section>
-      <section id="view">
-        <div class="pane-head">Live browser <span id="run" class="muted"></span></div>
+      <section id="view" class="pane" aria-labelledby="view-title">
+        <div class="pane-head">
+          <h2 id="view-title">Live browser</h2>
+          <span id="run" class="muted"></span>
+        </div>
         <div id="frame-wrap"><img id="frame" alt="The browser the agent is driving" /></div>
-        <div id="artifacts" class="muted"></div>
+        <div id="artifacts" class="artifacts muted"></div>
       </section>
     </main>
-    <dialog id="model">
-      <h2>Model</h2>
-      <p class="muted">The chat runs on a llama.cpp server the app owns, serving a GGUF it downloads. Both can be replaced without touching the app.</p>
-      <dl id="model-status"></dl>
-      <p id="update-line" class="muted"></p>
-      <div class="row">
-        <button id="check-updates">Check for updates</button>
-        <button id="dl-server">Download llama-server</button>
-        <button id="dl-model">Download model</button>
-        <button id="start-model" class="primary">Start</button>
+    <div id="toasts" class="toasts" aria-live="polite"></div>
+    <dialog id="settings" class="sheet" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <div class="tabs" role="tablist" aria-label="Settings sections">
+        <button id="stab-store" class="tab" role="tab" aria-selected="true" aria-controls="spanel-store">Store</button>
+        <button id="stab-model" class="tab" role="tab" aria-selected="false" aria-controls="spanel-model" tabindex="-1">Model</button>
+        <button id="stab-updates" class="tab" role="tab" aria-selected="false" aria-controls="spanel-updates" tabindex="-1">Updates</button>
+        <button id="stab-deps" class="tab" role="tab" aria-selected="false" aria-controls="spanel-deps" tabindex="-1">Dependencies</button>
       </div>
-      <progress id="progress" max="100" value="0" hidden></progress>
-      <p id="model-log" class="muted"></p>
-      <form method="dialog"><button>Close</button></form>
-    </dialog>
-    <dialog id="setup">
-      <h2>Setup</h2>
-      <p class="muted">Everything the app needs at runtime, checked on this machine. The app installs what it can and tells you the one command for what it cannot.</p>
-      <ul id="deps" class="deps"></ul>
-      <p id="setup-log" class="muted"></p>
-      <form method="dialog"><button>Close</button></form>
+      <div id="spanel-store" class="tab-panel" role="tabpanel" aria-labelledby="stab-store">
+        <section class="block" aria-labelledby="store-title">
+          <h3 id="store-title">Store</h3>
+          <label for="store-input">Store address</label>
+          <p id="store-help" class="muted">The control panel address, like store-abc123.mybigcommerce.com.</p>
+          <div class="row">
+            <input id="store-input" class="field" aria-describedby="store-help" placeholder="store-abc123.mybigcommerce.com" spellcheck="false" autocomplete="off" />
+            <button id="store-save" class="primary">Save store</button>
+          </div>
+          <p id="store-line" class="muted" role="status"></p>
+        </section>
+        <section class="block" aria-labelledby="login-title">
+          <h3 id="login-title">Sign in</h3>
+          <p class="muted">The agent uses its own browser profile, not the one you browse with. Sign in once in the window it opens, then come back here.</p>
+          <div class="row">
+            <button id="login-open">Open sign-in window</button>
+            <button id="login-done">Check sign-in</button>
+          </div>
+          <p id="login-line" class="muted" role="status"></p>
+        </section>
+      </div>
+      <div id="spanel-model" class="tab-panel" role="tabpanel" aria-labelledby="stab-model" hidden>
+        <section class="block" aria-labelledby="model-current-title">
+          <h3 id="model-current-title">Model in use</h3>
+          <dl id="model-current" class="facts"></dl>
+          <div id="model-current-actions" class="row"></div>
+          <p id="model-load-note" class="muted"></p>
+          <details id="model-log-wrap">
+            <summary>Server log</summary>
+            <pre id="model-log" class="log"></pre>
+          </details>
+        </section>
+        <section class="block" aria-labelledby="model-list-title">
+          <h3 id="model-list-title">Available models</h3>
+          <p id="model-list-help" class="muted">Pick one, then load it. Each downloads once and stays on this computer.</p>
+          <div id="model-list" class="choices" role="radiogroup" aria-labelledby="model-list-title" aria-describedby="model-list-help"></div>
+        </section>
+      </div>
+      <div id="spanel-updates" class="tab-panel" role="tabpanel" aria-labelledby="stab-updates" hidden>
+        <section class="block" aria-labelledby="updates-title">
+          <h3 id="updates-title">App updates</h3>
+          <dl id="update-facts" class="facts"></dl>
+          <div class="row">
+            <button id="check-updates">Check for updates</button>
+            <button id="from-release" hidden>Open the release page</button>
+            <button id="install-update" class="primary" hidden>Install and restart</button>
+          </div>
+          <p id="update-line" class="muted" role="status"></p>
+          <p class="muted">On macOS the update replaces this app where it is and restarts it. Nothing is installed again. On Windows and Linux, download the installer from the release page.</p>
+        </section>
+      </div>
+      <div id="spanel-deps" class="tab-panel" role="tabpanel" aria-labelledby="stab-deps" hidden>
+        <p class="muted">What the app needs on this computer. The app installs what it can and gives the command for the rest.</p>
+        <ul id="deps" class="deps"></ul>
+      </div>
+      <form method="dialog" class="sheet-footer"><button>Close</button></form>
+      <div id="sheet-toasts" class="toasts sheet-toasts"></div>
     </dialog>
     <script type="module" src="/src/main.js"></script>
   </body>

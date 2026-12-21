@@ -1,70 +1,77 @@
-//! Everything the app needs at runtime, and how it obtains each piece itself.
-//!
-//! Four dependencies, in the order they matter:
-//!
-//! 1. the manager binary, which ships inside the app bundle and is copied to the
-//!    app's data directory on first run so an update can replace it;
-//! 2. Chrome, which the manager drives. It cannot be installed silently on every
-//!    platform, so the app detects it and opens the right page or names the right
-//!    package;
-//! 3. `llama-server`, from llama.cpp, beside the app or on PATH, else downloaded;
-//! 4. the GGUF model, always downloaded, because it is 4.7 GB.
-//!
-//! Every check returns the same shape so the setup screen is one list rather than
-//! four special cases.
+//! What the app needs at runtime that does not ship inside it: Chrome, ffmpeg
+//! and the llama.cpp server. Each check returns the same shape, so the settings
+//! screen is one list.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::llama;
+use super::llama;
+use super::ops::OpHandle;
 
-pub fn data_dir() -> PathBuf {
-    llama::data_dir()
-}
+const LLAMA_RELEASES: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=20";
+const CHROME_URL: &str = "https://www.google.com/chrome/";
 
-pub fn manager_binary() -> PathBuf {
-    data_dir().join(if cfg!(windows) { "bigcommerce-manager.exe" } else { "bigcommerce-manager" })
-}
-
-/// Chrome, or Chromium, wherever this platform usually keeps it.
-pub fn chrome_path() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("BC_CHROME") {
-        let path = PathBuf::from(explicit);
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    let candidates: Vec<&str> = if cfg!(target_os = "macos") {
-        vec![
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-        ]
+pub fn platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        if cfg!(target_arch = "aarch64") { "macos-arm64" } else { "macos-x64" }
     } else if cfg!(windows) {
-        vec![
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
+        "windows"
     } else {
-        vec!["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
-    };
-    for candidate in candidates {
-        let path = PathBuf::from(candidate);
-        if path.exists() {
-            return Some(path);
-        }
+        "linux"
     }
-    for name in ["google-chrome", "chromium", "chrome"] {
-        if let Some(path) = which(name) {
-            return Some(path);
-        }
-    }
-    None
 }
 
-fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+/// The one llama.cpp archive that fits a platform, and how it is packed.
+pub fn server_asset(platform: &str) -> Option<(&'static str, Archive)> {
+    match platform {
+        "macos-arm64" => Some(("bin-macos-arm64.tar.gz", Archive::Tar)),
+        "windows" => Some(("bin-win-cpu-x64.zip", Archive::Zip)),
+        "linux" => Some(("bin-ubuntu-x64.tar.gz", Archive::Tar)),
+        _ => None,
+    }
+}
+
+/// llama.cpp publishes one release per build, tagged with its build number, and
+/// also releases that carry no binaries. The newest build with the archive wins.
+pub fn pick_server_asset(releases: &[Value], suffix: &str) -> Option<(String, String)> {
+    releases
+        .iter()
+        .filter(|r| r.get("tag_name").and_then(Value::as_str).is_some_and(|t| t.starts_with('b')))
+        .find_map(|r| {
+            let asset = r.get("assets")?.as_array()?.iter().find(|a| {
+                a.get("name").and_then(Value::as_str).is_some_and(|n| n.ends_with(suffix))
+            })?;
+            let tag = r.get("tag_name").and_then(Value::as_str)?.to_string();
+            let url = asset.get("browser_download_url").and_then(Value::as_str)?.to_string();
+            Some((tag, url))
+        })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Archive {
+    Tar,
+    Zip,
+}
+
+/// The directories a desktop session leaves out of `PATH` but tools live in.
+fn extra_path_dirs() -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return vec![PathBuf::from("/opt/homebrew/bin"), PathBuf::from("/usr/local/bin")];
+    }
+    Vec::new()
+}
+
+pub fn search_path() -> std::ffi::OsString {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    dirs.extend(extra_path_dirs());
+    std::env::join_paths(dirs).unwrap_or_default()
+}
+
+pub fn which(name: &str) -> Option<PathBuf> {
+    for dir in std::env::split_paths(&search_path()) {
         for candidate in [dir.join(name), dir.join(format!("{name}.exe"))] {
             if candidate.is_file() {
                 return Some(candidate);
@@ -74,147 +81,165 @@ fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Where llama.cpp publishes builds for this platform.
-fn llama_asset_hint() -> (&'static str, &'static str) {
-    if cfg!(target_os = "macos") {
-        if cfg!(target_arch = "aarch64") {
-            ("llama-server", "macos-arm64")
-        } else {
-            ("llama-server", "macos-x64")
+pub fn chrome_path() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("BC_CHROME") {
+        let path = PathBuf::from(explicit);
+        if path.exists() {
+            return Some(path);
         }
+    }
+    let candidates: Vec<&str> = if cfg!(target_os = "macos") {
+        vec!["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/Applications/Chromium.app/Contents/MacOS/Chromium"]
     } else if cfg!(windows) {
-        ("llama-server.exe", "win")
+        vec![r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"]
     } else {
-        ("llama-server", "ubuntu")
+        vec!["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
+    };
+    let known = candidates.iter().map(PathBuf::from).find(|p| p.exists());
+    known.or_else(|| ["google-chrome", "chromium", "chrome"].iter().find_map(|n| which(n)))
+}
+
+fn chrome_command() -> String {
+    if cfg!(target_os = "macos") {
+        "brew install --cask google-chrome".into()
+    } else if cfg!(windows) {
+        "winget install --id Google.Chrome".into()
+    } else {
+        "sudo apt install google-chrome-stable".into()
     }
 }
 
-/// The Chrome install command or page for this platform, so the app can say
-/// something actionable instead of "Chrome is missing".
-fn chrome_hint() -> (&'static str, &'static str) {
+/// The package managers that need no administrator password, in the order to
+/// try them. The rest get a command the user runs.
+fn silent_ffmpeg_installs() -> Vec<(&'static str, Vec<&'static str>)> {
     if cfg!(target_os = "macos") {
-        ("brew install --cask google-chrome", "https://www.google.com/chrome/")
+        vec![("brew", vec!["install", "ffmpeg"])]
     } else if cfg!(windows) {
-        ("winget install --id Google.Chrome", "https://www.google.com/chrome/")
+        vec![("winget", vec!["install", "--id", "Gyan.FFmpeg"]), ("scoop", vec!["install", "ffmpeg"])]
     } else {
-        ("sudo apt install google-chrome-stable", "https://www.google.com/chrome/")
+        Vec::new()
+    }
+}
+
+fn ffmpeg_command() -> String {
+    if cfg!(windows) {
+        "winget install --id Gyan.FFmpeg".into()
+    } else if Path::new("/usr/bin/apt-get").exists() {
+        "sudo apt-get install -y ffmpeg".into()
+    } else if Path::new("/usr/bin/dnf").exists() {
+        "sudo dnf install -y ffmpeg".into()
+    } else if Path::new("/usr/bin/pacman").exists() {
+        "sudo pacman -S --noconfirm ffmpeg".into()
+    } else {
+        "install ffmpeg from https://ffmpeg.org/download.html".into()
     }
 }
 
 pub fn status() -> Value {
-    let manager = manager_binary();
-    let llama_bin = llama::server_binary();
     let chrome = chrome_path();
-    let (_, chrome_url) = chrome_hint();
-    let (_, llama_asset) = llama_asset_hint();
+    let ffmpeg = which("ffmpeg");
+    let llama_bin = llama::server_binary();
+    let llama_archive = server_asset(platform()).map(|(s, _)| s.to_string());
     json!({
-        "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-        "dataDir": data_dir().to_string_lossy(),
+        "platform": platform(),
         "deps": [
             {
-                "name": "manager",
-                "ok": manager.exists(),
-                "detail": manager.to_string_lossy(),
-                "install": "built in",
-                "note": "Ships inside the app bundle and is copied to the data directory on first run."
+                "name": "chrome",
+                "label": "Chrome",
+                "ok": chrome.is_some(),
+                "detail": chrome.map(|p| p.display().to_string()).unwrap_or("not found".into()),
+                "action": "open download page",
+                "command": chrome_command(),
+                "url": CHROME_URL,
+                "note": "The agent drives this browser. The app does not install it for you.",
             },
             {
-                "name": "chrome",
-                "ok": chrome.is_some(),
-                "detail": chrome.map(|p| p.to_string_lossy().to_string()).unwrap_or("not found".into()),
-                "install": chrome_hint().0,
-                "url": chrome_url,
-                "note": "The manager drives a real Chrome. The app cannot install it silently on every platform."
+                "name": "ffmpeg",
+                "label": "ffmpeg",
+                "ok": ffmpeg.is_some(),
+                "detail": ffmpeg.map(|p| p.display().to_string()).unwrap_or("not found".into()),
+                "action": if silent_ffmpeg_installs().is_empty() { "show command" } else { "install" },
+                "command": ffmpeg_command(),
+                "note": "Turns each run's frames into its video. Without it a run still records, but has no video.",
             },
             {
                 "name": "llama-server",
+                "label": "llama.cpp server",
                 "ok": llama_bin.exists(),
-                "detail": llama_bin.to_string_lossy(),
-                "install": format!("download the {llama_asset} build"),
-                "note": "From llama.cpp. A llama-server on PATH is used instead of the app's copy."
-            },
-            {
-                // The file name is fixed, so an older install keeps its 3B
-                // under it. The size is what distinguishes the two.
-                "name": "model",
-                "ok": llama::model_size() >= llama::MODEL_MIN_BYTES,
-                "detail": format!("{} ({} MB)", llama::model_path().to_string_lossy(),
-                                  llama::model_size() / 1_000_000),
-                "install": "download the GGUF",
-                "note": "Qwen2.5 7B Instruct, about 4.7 GB, replaced from the model panel."
+                "detail": llama_bin.display().to_string(),
+                "action": "install",
+                "note": if llama_archive.is_some() {
+                    "Runs the chat model on this machine. Downloaded from the llama.cpp releases."
+                } else {
+                    "llama.cpp publishes no server build for Intel Macs. Install llama.cpp yourself and the app will use it."
+                },
             }
         ]
     })
 }
 
-/// Install or repair one dependency. Chrome is the only one the app hands back
-/// to the user, because a silent browser install is not something to do for them.
-pub async fn install(kind: &str) -> Result<Value, String> {
+/// Install one dependency. An `Err` means the user has to do the step, and
+/// carries the instruction.
+pub async fn install(kind: &str, op: &OpHandle) -> Result<Value, String> {
     match kind {
-        "manager" => {
-            // The bundle carries the manager; make sure the data copy exists.
-            let target = manager_binary();
-            if target.exists() {
-                return Ok(json!({ "ok": true, "message": "already installed" }));
-            }
-            if let Some(bundled) = bundled_manager() {
-                if let Some(dir) = target.parent() {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                }
-                std::fs::copy(&bundled, &target).map_err(|e| e.to_string())?;
-                make_executable(&target)?;
-                return Ok(json!({ "ok": true, "message": format!("copied from {}", bundled.display()) }));
-            }
-            Err("the app bundle does not carry the manager binary; build it with `cargo build --release` in the repository root first".into())
-        }
-        "llama" => {
-            let (_, asset_hint) = llama_asset_hint();
-            let (tag, url) = llama::latest_server_asset_for(asset_hint).await?;
-            let archive = data_dir().join("llama-server.zip");
-            llama::Model::download(&url, &archive, |_, _| {}).await?;
-            let unpacked = unpack(&archive)?;
-            let (binary_name, _) = llama_asset_hint();
-            let found = find_file(&unpacked, binary_name)
-                .ok_or_else(|| format!("{tag} archive had no {binary_name}"))?;
-            let target = data_dir().join(binary_name);
-            std::fs::copy(&found, &target).map_err(|e| e.to_string())?;
-            make_executable(&target)?;
-            Ok(json!({ "ok": true, "message": format!("{tag} installed to {}", target.display()) }))
-        }
-        "model" => {
-            llama::Model::download(llama::DEFAULT_MODEL_URL, &llama::model_path(), |_, _| {}).await?;
-            Ok(json!({ "ok": true, "message": "model downloaded" }))
-        }
-        "chrome" => {
-            let (command, url) = chrome_hint();
-            Ok(json!({
-                "ok": false,
-                "message": format!("Chrome has to be installed by the user. Run: {command}"),
-                "url": url,
-            }))
-        }
+        "chrome" => Err(format!("Chrome has to be installed by you. Run: {}", chrome_command())),
+        "ffmpeg" => install_ffmpeg(op).await,
+        "llama-server" => install_server(op).await,
         other => Err(format!("unknown dependency {other}")),
     }
 }
 
-/// The manager that shipped inside the bundle, next to the app executable.
-fn bundled_manager() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let names = ["bigcommerce-manager", "bigcommerce-manager.exe"];
-    // macOS puts resources in ../Resources, Linux and Windows beside the binary.
-    for candidate_dir in [dir.to_path_buf(), dir.join("../Resources"), dir.join("resources")] {
-        for name in names {
-            let path = candidate_dir.join(name);
-            if path.is_file() {
-                return Some(path);
+async fn install_ffmpeg(op: &OpHandle) -> Result<Value, String> {
+    if which("ffmpeg").is_some() {
+        return Ok(json!({ "ok": true, "message": "ffmpeg is installed" }));
+    }
+    for (program, args) in silent_ffmpeg_installs() {
+        let Some(path) = which(program) else { continue };
+        op.line("info", &format!("running {} {}", program, args.join(" ")));
+        let status = std::process::Command::new(path)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if let Ok(code) = status {
+            if code.success() && which("ffmpeg").is_some() {
+                return Ok(json!({ "ok": true, "message": "ffmpeg installed" }));
             }
+            op.line("error", &format!("{} exited with {}", program, code));
         }
     }
-    None
+    Err(format!("ffmpeg could not be installed by the app. Run: {}", ffmpeg_command()))
 }
 
-fn make_executable(path: &std::path::Path) -> Result<(), String> {
+async fn install_server(op: &OpHandle) -> Result<Value, String> {
+    let (suffix, archive) = server_asset(platform()).ok_or_else(|| {
+        "llama.cpp publishes no server build for Intel Macs. Install llama.cpp yourself and the app will use it.".to_string()
+    })?;
+    let releases: Vec<Value> = reqwest::get(LLAMA_RELEASES)
+        .await
+        .map_err(|e| format!("could not read the llama.cpp releases: {e}"))?
+        .json()
+        .await
+        .map_err(|e| e.to_string())?;
+    let (tag, url) = pick_server_asset(&releases, suffix).ok_or("no llama.cpp release carries a server for this platform")?;
+    let name = format!("llama-{tag}.{suffix}");
+    let archive_path = llama::data_dir().join(&name);
+    op.line("info", &format!("downloading llama.cpp {tag}"));
+    llama::download(&url, &archive_path, |seen, total| op.progress(seen, total)).await?;
+    let dir = llama::data_dir().join("llama.cpp");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    unpack(archive, &archive_path, &dir)?;
+    let binary = dir.join(llama::server_file_name());
+    if !binary.exists() {
+        return Err(format!("the {tag} archive held no {}", llama::server_file_name()));
+    }
+    make_executable(&binary)?;
+    let _ = std::fs::remove_file(&archive_path);
+    Ok(json!({ "ok": true, "message": format!("llama.cpp {tag} installed") }))
+}
+
+fn make_executable(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -225,45 +250,73 @@ fn make_executable(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-fn find_file(root: &std::path::Path, name: &str) -> Option<PathBuf> {
-    let entries = std::fs::read_dir(root).ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if let Some(found) = find_file(&path, name) {
-                return Some(found);
-            }
-        } else if path.file_name().and_then(|n| n.to_str()) == Some(name) {
-            return Some(path);
-        }
-    }
-    None
-}
-
-/// Unzip with the platform tool: `unzip` on unix, PowerShell on Windows. Both
-/// are present by default, and neither needs a crate.
-fn unpack(archive: &std::path::Path) -> Result<PathBuf, String> {
-    let target = archive.with_extension("");
-    std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    let status = if cfg!(windows) {
-        std::process::Command::new("powershell")
+/// Unpack with the platform tool: `tar` and `unzip` on unix, PowerShell on
+/// Windows. Both are present by default, and neither needs a crate.
+fn unpack(archive: Archive, path: &Path, target: &Path) -> Result<(), String> {
+    let status = match archive {
+        Archive::Tar => std::process::Command::new("tar").arg("-xzf").arg(path).arg("-C").arg(target).status(),
+        Archive::Zip if cfg!(windows) => std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &format!(
                 "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
-                archive.display(),
+                path.display(),
                 target.display()
             )])
-            .status()
-    } else {
-        std::process::Command::new("unzip")
-            .arg("-qo")
-            .arg(archive)
-            .arg("-d")
-            .arg(&target)
-            .status()
+            .status(),
+        Archive::Zip => std::process::Command::new("unzip").arg("-qo").arg(path).arg("-d").arg(target).status(),
     };
     match status {
-        Ok(s) if s.success() => Ok(target),
-        Ok(s) => Err(format!("unzip exited {s}")),
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("unpacking exited with {s}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{pick_server_asset, server_asset, Archive};
+
+    fn release(tag: &str, assets: &[(&str, &str)]) -> serde_json::Value {
+        json!({
+            "tag_name": tag,
+            "assets": assets.iter().map(|(name, url)| json!({ "name": name, "browser_download_url": url })).collect::<Vec<_>>(),
+        })
+    }
+
+    #[test]
+    fn the_newest_build_with_the_archive_is_chosen_over_a_binary_less_release() {
+        let releases = [
+            release("v9.9.9", &[("nightly-tag.txt", "https://example.test/nightly-tag.txt")]),
+            release("b13590", &[("llama-b13590-bin-macos-arm64.tar.gz", "https://example.test/arm64")]),
+            release("b13580", &[("llama-b13580-bin-macos-arm64.tar.gz", "https://example.test/old")]),
+        ];
+        let (tag, url) = pick_server_asset(&releases, "bin-macos-arm64.tar.gz").expect("a build carries the archive");
+        assert_eq!((tag.as_str(), url.as_str()), ("b13590", "https://example.test/arm64"));
+    }
+
+    #[test]
+    fn a_build_without_the_platform_archive_is_skipped() {
+        let releases = [
+            release("b13590", &[("llama-b13590-bin-ubuntu-x64.tar.gz", "https://example.test/linux")]),
+            release("b13580", &[("llama-b13580-bin-macos-arm64.tar.gz", "https://example.test/mac")]),
+        ];
+        let (_, url) = pick_server_asset(&releases, "bin-macos-arm64.tar.gz").expect("an older build has it");
+        assert_eq!(url, "https://example.test/mac");
+    }
+
+    #[test]
+    fn no_release_with_the_archive_means_none() {
+        let releases = [release("v9.9.9", &[("nightly-tag.txt", "https://example.test/nightly-tag.txt")])];
+        assert!(pick_server_asset(&releases, "bin-macos-arm64.tar.gz").is_none());
+        assert!(pick_server_asset(&[], "bin-macos-arm64.tar.gz").is_none());
+    }
+
+    #[test]
+    fn each_platform_that_llama_cpp_builds_for_has_an_archive() {
+        assert_eq!(server_asset("macos-arm64"), Some(("bin-macos-arm64.tar.gz", Archive::Tar)));
+        assert_eq!(server_asset("windows"), Some(("bin-win-cpu-x64.zip", Archive::Zip)));
+        assert_eq!(server_asset("linux"), Some(("bin-ubuntu-x64.tar.gz", Archive::Tar)));
+        assert_eq!(server_asset("macos-x64"), None);
     }
 }

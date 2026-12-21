@@ -34,3 +34,4 @@ without reading this.
 | [0001](0001-local-model-is-7b.md) | The local chat model is Qwen2.5 7B Q4_K_M | accepted |
 | [0002](0002-refs-are-pinned.md) | A ref is valid only on the page it was scanned from | accepted |
 | [0003](0003-macos-universal-and-windows-smoke.md) | macOS ships universal, built locally; Windows releases are smoke-run in CI | accepted |
+| [0004](0004-macos-updates-in-place.md) | macOS updates replace the app in place | accepted |

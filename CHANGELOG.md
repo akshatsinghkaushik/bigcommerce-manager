@@ -5,6 +5,44 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+Desktop app:
+
+- Settings is one dialog with four sections: Store (address and one-time
+  sign-in), Model, Updates and Dependencies. The title bar no longer holds
+  buttons and drags the window.
+- Six models can be chosen in Settings, with size, licence and whether the app's
+  chat tests have passed. The window shows the model in use and whether it is
+  loaded.
+- Downloads, installs, model starts and updates are listed under Operations with
+  progress, speed, time left and a log for each. A finished operation is
+  announced, and a failed one stays on screen with its reason.
+- On macOS an update replaces the app where it is and restarts it. It is offered
+  only when the release is newer than the installed version.
+- Installing the llama.cpp server downloads and unpacks it. The old dialog
+  asked you to unpack it yourself, and its install button answered "unknown
+  dependency llama-server".
+- The "Download llama-server" button downloaded the model file instead of the
+  server.
+- The server is taken from llama.cpp's build releases, which the "latest" release
+  no longer points to.
+- ffmpeg is a listed dependency and is installed through Homebrew, winget or
+  scoop when missing. The app also finds tools in the Homebrew folders, so a
+  run's video is built in the app.
+- The manager binary that ships inside the app is copied to the data directory
+  on every start and is the one the app runs.
+- The live view links to the run's report, video and folder once a run has
+  finished.
+- The window has a test that runs in a browser on fixed data.
+
+Documentation:
+
+- The README describes the desktop app, which had no section of its own, and
+  lists four tools it had left out.
+- `scripts/check-docs.py` fails when a tool, a command or a link in the docs
+  does not exist. The commit hook and a new CI workflow run it.
+- `AGENTS.md` opens with the steps to finish a change, and states that the app
+  performs any step it can instead of asking the user.
+
 - One source of truth for agent instructions and skills, with generated
   per-client copies and a pre-commit hook that keeps them in sync.
 - A changelog and a decision log, so changes and the reasoning behind them are

@@ -1,66 +1,79 @@
-//! Tauri shell: one window, four panes, and a manager process it owns.
+//! Tauri shell: one window, and a manager process and a model server it owns.
 //!
 //! The window talks to the same `bigcommerce-manager` binary everything else
 //! uses, so the app adds a face rather than a second implementation.
 
-mod agent;
-mod deps;
-mod llama;
-mod live;
-mod mcp;
+pub mod agent;
+pub mod deps;
+pub mod llama;
+pub mod live;
+pub mod mcp;
+pub mod models;
+pub mod ops;
+pub mod update;
 
 use std::sync::Mutex;
 
-use serde::Deserialize;
+
 use serde_json::{json, Value};
-use tauri::{Emitter, Manager as _, State};
+use tauri::{AppHandle, Emitter as _, Manager as _, State};
 
 struct App {
     manager: mcp::Manager,
     model: llama::Model,
+    models: models::Store,
     history: Mutex<Vec<Value>>,
+    ops: ops::Ops,
 }
 
-#[derive(Deserialize)]
-struct Settings {
-    store: Option<String>,
-    binary: Option<String>,
+fn configured_store() -> Option<String> {
+    std::fs::read_to_string(dirs::home_dir().unwrap_or_default().join(".config/bigcommerce-manager/config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v.get("storeUrl").and_then(Value::as_str).map(str::to_string))
 }
 
-fn default_binary() -> std::path::PathBuf {
-    // The app is developed beside the manager binary; a bundled copy sits next
-    // to the executable once it ships.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let beside = dir.join("bigcommerce-manager");
-            if beside.exists() {
-                return beside;
-            }
-        }
-    }
-    std::path::PathBuf::from("bigcommerce-manager")
+fn active_model(app: &App) -> Result<&'static models::CatalogEntry, String> {
+    let id = app.models.active_id();
+    models::entry(&id).ok_or_else(|| format!("the saved model {id} is not in the catalog"))
+}
+
+fn model_status(app: &App) -> Value {
+    let active = active_model(app).map(|e| app.models.describe(e)).unwrap_or(Value::Null);
+    json!({
+        "active": active,
+        "catalog": models::CATALOG.iter().map(|e| app.models.describe(e)).collect::<Vec<_>>(),
+        "serverInstalled": llama::server_binary().exists(),
+        "serverPath": llama::server_binary().display().to_string(),
+        "running": app.model.is_running(),
+        "endpoint": llama::endpoint("/v1"),
+        "log": app.model.last_log(),
+    })
+}
+
+async fn model_status_now(app: &App) -> Value {
+    let mut status = model_status(app);
+    status["reachable"] = json!(llama::server_answers().await);
+    status["served"] = json!(llama::served_model().await);
+    status
 }
 
 #[tauri::command]
-fn boot(settings: Settings, state: State<'_, App>) -> Value {
-    let store = settings.store.or_else(|| {
-        std::fs::read_to_string(dirs::home_dir().unwrap_or_default().join(".config/bigcommerce-manager/config.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| v.get("storeUrl").and_then(Value::as_str).map(str::to_string))
-    });
-    let binary = settings.binary.map(std::path::PathBuf::from).unwrap_or_else(default_binary);
-    let manager = mcp::Manager::new(binary.clone(), store.clone());
+fn boot(state: State<'_, App>) -> Value {
+    mcp::refresh_copy();
+    let binary = mcp::manager_binary();
+    let manager = mcp::Manager::new(binary);
     let status = manager.with(|m| m.call("bc_status", json!({}))).map_err(|e| e.to_string());
     let tools = manager.with(|m| m.tools()).ok().and_then(|r| r.ok()).unwrap_or_default();
     *state.manager.client.lock().unwrap() = manager.client.lock().unwrap().take();
     json!({
-        "store": store,
-        "binary": binary.to_string_lossy(),
+        "store": configured_store(),
+        "binary": state.manager.binary.display().to_string(),
         "status": status.map(|r| r.unwrap_or_default()).unwrap_or_else(|e| e),
         "tools": tools.len(),
-        "model": state.model.status(),
+        "model": model_status(&state),
         "live": live::state(),
+        "version": env!("CARGO_PKG_VERSION"),
     })
 }
 
@@ -80,18 +93,14 @@ fn mcp_tools(state: State<'_, App>) -> Result<Value, String> {
 #[tauri::command]
 fn mcp_call(name: String, args: Option<Value>, state: State<'_, App>) -> Value {
     match state.manager.with(|m| m.call(&name, args.unwrap_or(json!({})))) {
-        Ok(inner) => match inner {
-            Ok(text) => json!({ "ok": true, "text": text }),
-            Err(text) => json!({ "ok": false, "text": text }),
-        },
+        Ok(Ok(text)) => json!({ "ok": true, "text": text }),
+        Ok(Err(text)) => json!({ "ok": false, "text": text }),
         Err(e) => json!({ "ok": false, "text": e }),
     }
 }
 
 #[tauri::command]
 async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, String> {
-    // The manager call is blocking, and the model call is async, so the loop
-    // borrows both through the state rather than holding a lock across awaits.
     let mut history = state.history.lock().map_err(|e| e.to_string())?.clone();
     let (reply, steps) = agent::run_turn(&state.manager, &mut history, &text).await?;
     *state.history.lock().map_err(|e| e.to_string())? = history;
@@ -106,6 +115,30 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
 }
 
 #[tauri::command]
+fn store_set(store: String, state: State<'_, App>) -> Result<Value, String> {
+    let store = store.trim().trim_start_matches("https://").trim_end_matches('/').to_string();
+    if store.is_empty() {
+        return Err("Enter the store address first".to_string());
+    }
+    state.manager.with(|m| m.call("bc_config", json!({ "store": format!("https://{store}") })))??;
+    state.manager.restart()?;
+    Ok(json!({ "store": store }))
+}
+
+/// `open` brings up a window for a person to sign in; `done` checks the result.
+#[tauri::command]
+fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
+    let signed_in = action == "done";
+    let result = state.manager.with(|m| m.call("bc_login", json!({ "action": action })));
+    let message = match &result {
+        Ok(Ok(text)) | Ok(Err(text)) => text.clone(),
+        Err(e) => e.clone(),
+    };
+    let signed = signed_in && message.contains("\"signedIn\": true");
+    Ok(json!({ "signedIn": signed, "message": message }))
+}
+
+#[tauri::command]
 fn live_state() -> Value {
     live::state()
 }
@@ -116,28 +149,73 @@ fn artifacts() -> Value {
 }
 
 #[tauri::command]
-fn model_status(state: State<'_, App>) -> Value {
-    state.model.status()
+async fn model_status_command(state: State<'_, App>) -> Result<Value, String> {
+    Ok(model_status_now(&state).await)
 }
 
 #[tauri::command]
-fn model_start(state: State<'_, App>) -> Value {
-    match state.model.start() {
-        Ok(message) => json!({ "ok": true, "message": message, "status": state.model.status() }),
-        Err(message) => json!({ "ok": false, "message": message, "status": state.model.status() }),
+fn model_select(id: String, state: State<'_, App>) -> Result<Value, String> {
+    state.models.set_active(&id)?;
+    state.model.stop();
+    Ok(model_status(&state))
+}
+
+#[tauri::command]
+async fn model_download(id: String, state: State<'_, App>) -> Result<Value, String> {
+    let entry = models::entry(&id).ok_or_else(|| format!("unknown model {id}"))?;
+    let op = state.ops.begin("download", &format!("Download {}", entry.name));
+    let result = llama::download(entry.url, &state.models.model_path(entry.file), |seen, total| op.progress(seen, total)).await;
+    op.end(&result);
+    result?;
+    op.line("info", &format!("{} is ready", entry.name));
+    Ok(model_status(&state))
+}
+
+#[tauri::command]
+fn model_start(app: AppHandle, state: State<'_, App>) -> Result<Value, String> {
+    let entry = active_model(&state)?;
+    if !state.models.is_present(entry) {
+        return Err(format!("{} is not downloaded yet", entry.name));
     }
+    let op = state.ops.begin("model", &format!("Load {}", entry.name));
+    let result = state.model.start(&state.models.model_path(entry.file));
+    op.end(&result);
+    if result.is_ok() {
+        tauri::async_runtime::spawn(wait_for_server(app, op));
+    }
+    let started = result.is_ok();
+    let message = result.unwrap_or_else(|e| e);
+    Ok(json!({ "ok": started, "message": message, "status": model_status(&state) }))
+}
+
+/// A large file takes a while to load, so the server is started and then
+/// watched until it answers, or until it has clearly died.
+async fn wait_for_server(app: AppHandle, op: ops::OpHandle) {
+    let started = std::time::Instant::now();
+    let limit = std::time::Duration::from_secs(120);
+    while started.elapsed() < limit {
+        if llama::server_answers().await {
+            let name = llama::served_model().await.unwrap_or_else(|| "the model".to_string());
+            op.line("info", &format!("serving {name}"));
+            op.finish("done", "ready");
+            return;
+        }
+        if !app.state::<App>().model.is_running() {
+            let why: Vec<String> = app.state::<App>().model.last_log().into_iter().rev().take(3).collect();
+            op.finish("failed", &format!("llama-server stopped: {}", why.into_iter().rev().collect::<Vec<_>>().join(" | ")));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    op.finish("failed", "the model server did not answer within two minutes");
 }
 
 #[tauri::command]
-async fn model_download(kind: String, url: Option<String>, app: tauri::AppHandle, state: State<'_, App>) -> Result<Value, String> {
-    let target = if kind == "server" { llama::server_binary() } else { llama::model_path() };
-    let source = url.clone().unwrap_or_else(|| llama::DEFAULT_MODEL_URL.to_string());
-    let handle = app.clone();
-    llama::Model::download(&source, &target, |seen, total| {
-        let _ = handle.emit("model:progress", json!({ "kind": kind, "seen": seen, "total": total }));
-    })
-    .await?;
-    Ok(state.model.status())
+fn model_stop(state: State<'_, App>) -> Value {
+    let op = state.ops.begin("model", "Stop the model server");
+    state.model.stop();
+    op.finish("done", "stopped");
+    model_status(&state)
 }
 
 #[tauri::command]
@@ -146,21 +224,62 @@ fn deps_status() -> Value {
 }
 
 #[tauri::command]
-async fn deps_install(kind: String) -> Value {
-    match deps::install(&kind).await {
-        Ok(value) => value,
-        Err(error) => json!({ "ok": false, "message": error }),
-    }
+async fn deps_install(kind: String, state: State<'_, App>) -> Result<Value, String> {
+    let label = deps::status()["deps"]
+        .as_array()
+        .and_then(|d| d.iter().find(|d| d["name"] == kind))
+        .and_then(|d| d["label"].as_str())
+        .unwrap_or(&kind)
+        .to_string();
+    let op = state.ops.begin("install", &format!("Install {}", label));
+    let result = deps::install(&kind, &op).await;
+    op.end(&result);
+    result
 }
 
 #[tauri::command]
 async fn update_check() -> Value {
-    llama::update_check(env!("CARGO_PKG_VERSION")).await
+    update::check(env!("CARGO_PKG_VERSION")).await
+}
+
+/// Swap the installed app for the newest release and restart it.
+#[tauri::command]
+async fn update_install(state: State<'_, App>) -> Result<Value, String> {
+    let check = update::check(env!("CARGO_PKG_VERSION")).await;
+    if check.pointer("/app/available").and_then(Value::as_bool) != Some(true) {
+        return Err("no update is available for this version".to_string());
+    }
+    let asset: Value = check.pointer("/app/asset").cloned().filter(|a| !a.is_null()).ok_or("this release has no download for this platform")?;
+    let name = asset.get("name").and_then(Value::as_str).unwrap_or("release").to_string();
+    let url = asset
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|u| !u.is_empty())
+        .ok_or("the release download has no address")?;
+    let version = check.pointer("/app/latest").and_then(Value::as_str).unwrap_or("the newest release");
+    let op = state.ops.begin("update", &format!("Update to {version}"));
+    let result = update::install(url, &name, &op).await;
+    op.end(&result);
+    result?;
+    state.model.stop();
+    std::process::exit(0)
+}
+
+#[tauri::command]
+fn ops_history() -> Value {
+    json!(ops::load(&llama::data_dir()))
 }
 
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
-    std::process::Command::new("open").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+    let open = if cfg!(target_os = "macos") {
+        ("open", vec![path])
+    } else if cfg!(windows) {
+        ("explorer", vec![path])
+    } else {
+        ("xdg-open", vec![path])
+    };
+    std::process::Command::new(open.0).args(open.1).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -169,15 +288,39 @@ fn reset_agent(state: State<'_, App>) -> Result<(), String> {
     Ok(())
 }
 
-fn main() {
-    let binary = default_binary();
-    let app = App {
-        manager: mcp::Manager::new(binary, None),
-        model: llama::Model::new(),
+fn new_app(handle: AppHandle) -> App {
+    let root = llama::data_dir();
+    App {
+        manager: mcp::Manager::new(mcp::manager_binary()),
+        model: llama::Model::new(handle.clone()),
+        models: models::Store::new(llama::data_dir()),
         history: Mutex::new(Vec::new()),
-    };
+        ops: ops::Ops::new(move |op| {
+            ops::record(&root, op);
+            let _ = handle.emit("op", op.clone());
+        }),
+    }
+}
+
+fn main() {
+    mcp::refresh_copy();
     tauri::Builder::default()
-        .manage(app)
+        .setup(|app| {
+            app.manage(new_app(app.handle().clone()));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title("BigCommerce Manager");
+            }
+            if let Some(installed) = std::env::current_exe().ok().and_then(|exe| update::installed_bundle(&exe)) {
+                update::remove_previous(&installed);
+            }
+            if std::env::var_os("BCM_INSTALL_UPDATE_AT_START").is_some() {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = update_install(handle.state::<App>()).await;
+                });
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             boot,
             mcp_tools,
@@ -185,21 +328,21 @@ fn main() {
             agent_message,
             live_state,
             artifacts,
-            model_status,
-            model_start,
+            store_set,
+            login,
+            model_status_command,
+            model_select,
             model_download,
-            open_path,
-            update_check,
+            model_start,
+            model_stop,
             deps_status,
             deps_install,
+            update_check,
+            update_install,
+            ops_history,
+            open_path,
             reset_agent,
         ])
-        .setup(|app| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title("BigCommerce Manager");
-            }
-            Ok(())
-        })
         .run(tauri::generate_context!())
         .expect("the app window failed to start");
 }

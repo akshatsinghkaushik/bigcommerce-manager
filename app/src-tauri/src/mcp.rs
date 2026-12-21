@@ -18,13 +18,69 @@ pub struct Mcp {
     next_id: i64,
 }
 
-impl Mcp {
-    pub fn start(binary: &std::path::Path, store: Option<&str>) -> std::io::Result<Self> {
-        let mut cmd = Command::new(binary);
-        if let Some(store) = store {
-            cmd.env("BC_STORE_URL", store);
+pub fn data_dir() -> std::path::PathBuf {
+    dirs::data_dir().unwrap_or_default().join("bigcommerce-manager")
+}
+
+pub fn manager_file_name() -> &'static str {
+    if cfg!(windows) { "bigcommerce-manager.exe" } else { "bigcommerce-manager" }
+}
+
+/// The manager that shipped inside the app bundle, wherever the platform put it.
+pub fn bundled_manager() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let file = manager_file_name();
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    for folder in [dir.to_path_buf(), dir.join(".."), dir.join("../Resources"), dir.join("resources")] {
+        candidates.push(folder.join(file));
+        candidates.push(folder.join("bin").join("manager-bin"));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// Keep the copy in the data directory the same build as the one in the app
+/// bundle, so the app and the manager it starts never drift apart.
+pub fn refresh_copy() {
+    let Some(bundled) = bundled_manager() else { return };
+    let target = data_dir().join(manager_file_name());
+    let identical = |a: &std::path::Path, b: &std::path::Path| {
+        match (std::fs::read(a), std::fs::read(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
         }
-        let mut child = cmd
+    };
+    if identical(&bundled, &target) {
+        return;
+    }
+    if std::fs::create_dir_all(data_dir()).is_err() {
+        return;
+    }
+    let _ = std::fs::copy(&bundled, &target);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&target, perms);
+        }
+    }
+}
+
+/// Where the app runs the manager from: its own copy, then the bundle, then `PATH`.
+pub fn manager_binary() -> std::path::PathBuf {
+    let copy = data_dir().join(manager_file_name());
+    if copy.is_file() {
+        return copy;
+    }
+    bundled_manager().unwrap_or_else(|| std::path::PathBuf::from(manager_file_name()))
+}
+
+impl Mcp {
+    pub fn start(binary: &std::path::Path) -> std::io::Result<Self> {
+        let mut child = Command::new(binary)
+            .env("PATH", super::deps::search_path())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -105,19 +161,18 @@ impl Mcp {
 /// one can be replaced without the caller caring.
 pub struct Manager {
     pub binary: std::path::PathBuf,
-    pub store: Option<String>,
     pub client: Mutex<Option<Mcp>>,
 }
 
 impl Manager {
-    pub fn new(binary: std::path::PathBuf, store: Option<String>) -> Self {
-        Self { binary, store, client: Mutex::new(None) }
+    pub fn new(binary: std::path::PathBuf) -> Self {
+        Self { binary, client: Mutex::new(None) }
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&mut Mcp) -> R) -> Result<R, String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
         if guard.is_none() {
-            let mcp = Mcp::start(&self.binary, self.store.as_deref()).map_err(|e| e.to_string())?;
+            let mcp = Mcp::start(&self.binary).map_err(|e| e.to_string())?;
             *guard = Some(mcp);
         }
         Ok(f(guard.as_mut().expect("just started")))
@@ -130,7 +185,7 @@ impl Manager {
             let _ = mcp.rpc("tools/call", json!({ "name": "bc_session", "arguments": { "action": "stop" } }));
             let _ = mcp.child.kill();
         }
-        let mcp = Mcp::start(&self.binary, self.store.as_deref()).map_err(|e| e.to_string())?;
+        let mcp = Mcp::start(&self.binary).map_err(|e| e.to_string())?;
         *guard = Some(mcp);
         Ok(())
     }

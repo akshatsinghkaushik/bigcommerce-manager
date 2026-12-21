@@ -1,17 +1,22 @@
 # The desktop app
 
 A Tauri window over the same manager binary the CLI and every harness use. It
-adds a face, not a second implementation: the manager is started as a sidecar and
-spoken to over MCP, so refs, auditing and reports behave exactly as they do from
-a terminal.
+adds a face, not a second implementation: the manager is started as a child
+process and spoken to over MCP, so refs, auditing and reports behave exactly as
+they do from a terminal.
 
 ```
 app/
-  index.html, src/          the window: chat, live view, timeline
-  src-tauri/src/mcp.rs      MCP client for the manager process
-  src-tauri/src/live.rs     newest screencast frame and the audit tail
-  src-tauri/src/llama.rs    llama.cpp server and GGUF management
-  src-tauri/src/agent.rs    the chat loop: model, tools, results, repeat
+  index.html, src/           the window: activity, chat, live view, settings
+  tests/ui.test.mjs          the window in a browser, on fixed data
+  src-tauri/src/mcp.rs       MCP client for the manager process
+  src-tauri/src/live.rs      newest screencast frame and the audit tail
+  src-tauri/src/agent.rs      the chat loop: model, tools, results, repeat
+  src-tauri/src/models.rs    the model catalog and the saved choice
+  src-tauri/src/llama.rs     the model server process and the downloader
+  src-tauri/src/deps.rs      Chrome, ffmpeg and the llama.cpp server
+  src-tauri/src/update.rs    release lookup and the in-place update
+  src-tauri/src/ops.rs       one record per operation, with progress and log
 ```
 
 ## Running it
@@ -24,29 +29,43 @@ npm run tauri dev      # or: npm run tauri build
 
 ![The app: actions, chat, live browser](../docs/media/app/app-tour.gif)
 
-The window opens on three panes:
+The window has a title bar and three panes. The title bar holds the app name,
+the store, the connection state and the model in use. It holds no buttons, and
+dragging it moves the window.
 
 | Pane | What it is |
 | --- | --- |
-| Actions (left) | the manager's audit log for the current run, failures in red |
-| Chat (centre) | the home input box; every reply is backed by tool calls shown on the left |
-| Live browser (right) | the newest frame of the browser the agent is driving, plus the run's report and video links |
+| Activity (left) | two tabs. **Actions** is the manager's audit log for the current run, failures in red. **Operations** is what the app did on its own, with progress and a log per operation |
+| Chat (centre) | the input box and the agent's replies. Its header holds the Settings button |
+| Live browser (right) | the newest frame of the browser the agent is driving, and links to the run's report, video and folder once the run has finished |
 
-The live pane is a **mirror of the agent's own Chrome**, not a second browser.
+The live pane is a mirror of the agent's own Chrome, not a second browser.
 One session means the app cannot drift out of sync with what the agent is doing,
 and nothing re-authenticates.
+
+## Settings
+
+Settings is one dialog with four sections. It opens on the section that matters:
+Store until a store is saved, then Model.
+
+| Section | What it holds |
+| --- | --- |
+| Store | the store address, and the one-time sign-in. The app cannot sign in for you |
+| Model | the model in use, the list of models to choose from, and the model server |
+| Updates | the installed version, a check against the latest release, and the install |
+| Dependencies | Chrome, ffmpeg and the llama.cpp server, with the action for each |
 
 ## The chat agent
 
 `agent.rs` is deliberately small: it hands the manager's own tool schemas to the
 model, runs whatever the model asks for, feeds the results back, and stops when
-the model answers or after eight steps. Its prompt carries three rules learned
-the hard way:
+the model answers or after twelve steps. Its prompt carries rules learned the
+hard way:
 
-- **reading is not doing**: a filter or a change needs the acting tool, not just
-  a page read;
-- **every number in an answer must come from a tool result in that turn**, or the
-  model must say it did not query;
+- **reading is not doing**: a filter or a change needs the acting tool, not
+  just a page read;
+- **every number in an answer must come from a tool result in that turn**, or
+  the model must say it did not query;
 - on finishing, state what was done, what the last result showed, and anything
   that failed.
 
@@ -54,77 +73,141 @@ Verified against the local model, both cases:
 
 | Ask | Tool chain the model produced |
 | --- | --- |
-| "Where am I?" | `bc_status` → answered with the store and section |
-| "Go to products, filter to terrarium, which products remain" | `bc_goto`, `bc_type` (label + submit), `bc_query` → answered with the two Orbit Terrarium products |
+| "Where am I?" | `bc_status`, then an answer with the store and section |
+| "Go to products, filter to terrarium, which products remain" | `bc_goto`, `bc_type` (label and submit), `bc_query`, then an answer with the two Orbit Terrarium products |
 
 A 7B model completes these, and still takes the odd detour. That is why the app
 shows every step instead of only the answer.
 
-## Dependencies, and installing them
+## Models
 
-The app checks four things on every start and installs the ones it can:
+The models the chat can run on are one list, `CATALOG` in `models.rs`. Each entry
+has an id, a display name, the file it downloads to, its size, its licence and a
+note. The list is the only place a model is described. The window, the download
+and the server all read it.
 
-| Dependency | How the app gets it |
+The chosen model is saved in `settings.json` in the app's data directory. The
+default is `qwen2.5-7b-instruct`. A saved id that is no longer in the catalog
+falls back to the default.
+
+| Model | Size (Q4_K_M) | Licence | Chat tests |
+| --- | --- | --- | --- |
+| Qwen2.5 7B Instruct (the default) | 4.68 GB | Apache 2.0 | passed |
+| Qwen3.5 4B | 2.74 GB | Apache 2.0 | not run |
+| Qwen3 4B Instruct (2507) | 2.50 GB | Apache 2.0 | not run |
+| Ministral 3 3B Instruct | 2.15 GB | Apache 2.0 | not run |
+| Gemma 4 E2B | 3.11 GB | Gemma Terms of Use | not run |
+| Qwen3.5 9B | 5.68 GB | Apache 2.0 | not run |
+
+The app marks a model as downloaded once its file reaches 95% of the published
+size. A download writes to a `.part` file and renames it when the last byte
+lands, so a stopped download never looks complete.
+
+A model passes the chat tests when `BC_E2E=1 cargo test --release --test
+agent_loop` completes against it. To try another model, select it in Settings,
+load it, then run that suite. When it passes, set `tested: true` in the catalog
+and update this table.
+
+## What the app does for you
+
+The app does every step it can do itself. It never asks you to unpack an archive
+or move a file.
+
+| Need | How the app gets it |
 | --- | --- |
-| manager binary | ships inside the app bundle, copied to the data directory on first run so an update can replace it |
-| Chrome | detected at the usual path per platform, or `BC_CHROME`; **never installed silently**, the app names the command and opens the download page |
-| `llama-server` | beside the app, then on `PATH`, else downloaded from the llama.cpp release for this platform (`macos-arm64`, `macos-x64`, `win`, `ubuntu`) and unpacked with the system tool |
-| model | always downloaded, about 4.7 GB, replaced from the model panel; an older 2 GB file is reported as out of date |
+| manager binary | ships inside the app bundle. On every start the app compares the bundled copy with the one in its data directory and replaces it when they differ, so the app and the manager it starts are always the same build |
+| Chrome | looked up at the usual path per platform, or through `BC_CHROME`. It is never installed by the app. Settings names the command and opens the download page |
+| ffmpeg | looked up on the search path. When missing, Settings installs it through Homebrew, winget or scoop. On Linux it names the command |
+| llama.cpp server | downloaded from the newest llama.cpp build that carries an archive for this platform, unpacked into `llama.cpp/` in the data directory and started. Nothing is left for you to do |
 
-The **setup** button in the header lists all four with their resolved paths and an
-Install button per row. The button turns accent-coloured only when everything is
-present, so a machine that is missing Chrome says so before the chat fails.
+A desktop session starts with a short `PATH` that leaves out Homebrew and
+`~/.local/bin`. The app adds `/opt/homebrew/bin` and `/usr/local/bin` on macOS
+when it looks for a tool, and starts the manager with that same path, so the
+manager finds ffmpeg the same way.
 
-| Platform | Chrome command the app suggests |
-| --- | --- |
-| macOS | `brew install --cask google-chrome` |
-| Windows | `winget install --id Google.Chrome` |
-| Linux | `sudo apt install google-chrome-stable` |
+llama.cpp releases changed shape. Its builds are released one per build number,
+tagged `b<number>`, and carry `llama-b<number>-bin-<platform>.tar.gz` or `.zip`.
+The release the API calls "latest" can hold no binaries at all. The app reads the
+newest twenty releases and takes the first build with the right archive. There
+is no Intel Mac build, so on an Intel Mac the app uses a `llama-server` you
+install yourself.
 
-Everything else is self-contained: the manager is a static Rust binary, the model
-and the llama.cpp server are downloaded into the app's data directory, and
-`unzip` (or PowerShell `Expand-Archive` on Windows) is the only external tool,
-present on every supported system by default.
+## Operations
 
-## The model
+Anything the app does on its own is one operation: a download, an install, a
+model load, an update. `ops.rs` gives each a number, a state, the bytes seen so
+far, and its own log lines.
 
-The app owns a llama.cpp server and the GGUF it serves, and offers to replace
-either from the Model panel:
+Every change is appended to `operations.jsonl` in the data directory. The
+window reads that file twice a second and draws what it finds, so there are no
+events to subscribe to and a missed one cannot leave the window showing the
+wrong state. The file holds the newest fifty operations. One that was still
+running when the app quit shows as interrupted.
 
-- it looks for `llama-server` beside the app, then on `PATH` (Homebrew installs
-  it there), then in its own data directory;
-- the model is downloaded to
-  `~/Library/Application Support/bigcommerce-manager/models/model.gguf`;
-- **Check for updates** compares the app against the repository's latest release
-  and reports whether a model is present;
-- the server runs with a 16k context, because a page read plus eighteen tool
-  schemas does not fit in 8k.
+When an operation ends, the window says so. A success disappears after a few
+seconds. A failure stays until dismissed, shows the reason and has a link to
+the operation's log. The notices appear above an open Settings dialog.
 
-Default model: Qwen2.5 7B Instruct, Q4_K_M (about 4.7 GB). The 3B was tried
-first and rejected: when a tool call failed it repeated the same call until the
-turn ran out of steps, instead of reading the error and changing the call. The 7B
-still fits on a laptop. A larger model is a drop-in replacement: point the panel
-at another GGUF URL and restart.
+## Updates
+
+The app compares its version with the repository's latest release and picks the
+one download for the platform: the universal macOS app zip, the Windows setup
+program, or the Linux AppImage. It offers to install only when the release is
+newer than the installed version.
+
+On macOS the install replaces the app where it is:
+
+1. download the zip into a temporary folder;
+2. unpack it and check that it holds an app bundle;
+3. move the running app aside as `<name>.app.previous`;
+4. move the new bundle into place;
+5. start a small shell process that waits two seconds and opens the new app, then
+   exit.
+
+The new app deletes the `.previous` bundle when it starts. If the new app
+cannot be moved into place, the old one is moved back. If the folder is not
+writable, the app says so and asks you to move it to Applications.
+
+Nothing checks a signature. The download comes over HTTPS from this
+repository's release, and that is the only check. See decision
+[0004](decisions/0004-macos-updates-in-place.md).
+
+On Windows and Linux the app opens the release page, because an installer has
+to run there.
+
+`BCM_RELEASES_URL` points the release lookup at another address, and
+`BCM_INSTALL_UPDATE_AT_START=1` makes the app install the newest release as soon
+as it starts. Both exist so the in-place update can be tested against a local
+release without touching the published one.
 
 ## What was checked, on what
 
-- macOS: the built universal `.app` (x86_64 + arm64, manager included) launches
-  and quits from the bundle in `target/universal-apple-darwin/release/bundle`.
+- macOS, Apple Silicon: the built app starts, copies its bundled manager and
+  connects to it. The in-place update was run against a local release: 0.1.4
+  replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
+  the old bundle (2026-12-22).
+- The window in a browser, on fixed data: nine checks in
+  `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
+  the operations list, update offers and the store setup.
 - Linux: on clean Ubuntu 22.04 containers, the published 0.1.3 `.deb` installs as
   `big-commerce-manager` and `/usr/bin/bigcommerce-manager-app` runs under Xvfb
   for 20 seconds without an error, and the `.AppImage` does the same for 25
   (2026-12-18).
 - Windows: the published 0.1.3 installer installs silently and the app stays
   running for 20 seconds on a clean `windows-latest` runner
-  (`.github/workflows/windows-smoke.yml`, run by hand; installs to `C:\bcm` so
-  the test does not depend on where NSIS would choose).
-- Both suites pass against a signed-in store with the local model: every tool
-  answers, and the chat completes the filter turn and a navigation turn.
+  (`.github/workflows/windows-smoke.yml`, started from the Actions page).
+- The live chat suites passed against a signed-in store with Qwen2.5 7B
+  Instruct: every tool answers, and the chat completes the filter turn and a
+  navigation turn.
+
+Not checked since the changes of 2026-12-22: the Linux and Windows builds of
+the app, the Intel Mac build, and the live chat suites, which need a signed-in
+store and a running model server.
 
 ## The GIFs
 
 `docs/media/app/app-tour.gif` is recorded from the built app in `?mock=1` mode by
-`app/scripts/record-gifs.mjs`: Playwright drives the real markup and the real
+`app/scripts/record-gifs.mjs`. Playwright drives the real markup and the real
 styles, so what the GIF shows is what ships. Re-record after a UI change:
 
 ```bash
@@ -136,35 +219,40 @@ node scripts/record-gifs.mjs
 ## The icon
 
 The app icon is the BigCommerce mark, rendered from the official SVG at 1024. The
-project is not affiliated with or endorsed by BigCommerce; the mark is used here
+project is not affiliated with or endorsed by BigCommerce. The mark is used here
 because the app drives their product, and it is the only branded asset in the
 repository.
 
-## Releases and updates
+## Releases
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds the app on
-macOS arm64, Linux x64 and Windows x64 and attaches the bundles to the release.
-Each job builds the manager first, because it ships inside the app.
+Linux and Windows and attaches the bundles to the release. Each job builds the
+manager first, because it ships inside the app. The macOS app is built on a Mac
+with `app/scripts/build-macos.sh` and uploaded to the same release.
 
 ```bash
 git tag -a v0.2.0 -m "BigCommerce Manager 0.2.0"
 git push origin v0.2.0
 ```
 
-The app's **Check for updates** compares its own version against the latest
-release and links to it. With no release published it says so rather than
-pretending there is nothing to do.
-
-Two honest limits: the build is unsigned, so macOS warns on first open and
-Windows SmartScreen does the same; and the Linux and Windows bundles are built by
-CI but have not been run by hand on those systems yet.
+The signing setup and the Windows smoke run are in [maintaining.md](maintaining.md).
 
 ## Tests
 
 ```bash
 cd app/src-tauri
+cargo test                       # models, updates, operations and dependencies
 BC_E2E=1 cargo test --test handshake    # the manager answers over MCP
 BC_E2E=1 cargo test --test agent_loop   # one real turn, and one multi-step action
 ```
 
-Both need a signed-in store; `agent_loop` also needs llama-server running.
+The live suites need a signed-in store. `agent_loop` also needs llama-server
+running on 8081 with a model.
+
+```bash
+cd app
+npx vite build && node --test tests/ui.test.mjs
+```
+
+The window test runs the built assets in Chrome with `?mock=1`, which replaces
+the app's commands with fixed answers. It needs no manager and no model server.
