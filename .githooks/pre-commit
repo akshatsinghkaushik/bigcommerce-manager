@@ -1,13 +1,13 @@
 #!/bin/sh
-# Two rules that are easy to forget and cheap to check:
+# Three rules that are easy to forget and cheap to check:
 #   1. agent instructions and their per-client copies stay in sync
 #   2. behaviour changes carry a changelog line
+#   3. the docs still agree with the code
 # Bypass with `git commit --no-verify` only when the commit genuinely changes
 # no behaviour (a typo in a comment, a version bump).
 set -eu
-staged=$(git diff --cached --name-only)
 
-if echo "$staged" | grep -qE '^(AGENTS\.md|docs/agents/skills/)'; then
+if ! sh scripts/sync-agents.sh --check >/dev/null; then
   sh scripts/sync-agents.sh
   git add CLAUDE.md GEMINI.md .github/copilot-instructions.md \
     .cursor .claude/skills .opencode/skills .gemini/skills 2>/dev/null || true
@@ -17,8 +17,11 @@ if echo "$staged" | grep -qE '^(AGENTS\.md|docs/agents/skills/)'; then
   }
 fi
 
-if echo "$staged" | grep -qE '^(src/|app/src-tauri/src/)' &&
+python3 scripts/check-docs.py
+
+staged=$(git diff --cached --name-only)
+if echo "$staged" | grep -qE '^(src/|app/src/|app/src-tauri/src/)' &&
    ! echo "$staged" | grep -q '^CHANGELOG.md'; then
-  echo "pre-commit: CHANGELOG.md must change with src/ or app/src-tauri/src/" >&2
+  echo "pre-commit: CHANGELOG.md must change with src/, app/src/ or app/src-tauri/src/" >&2
   exit 1
 fi
