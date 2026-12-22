@@ -338,8 +338,9 @@ impl Session {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Run {run}</title>
 <style>
-:root{{color-scheme:light dark;--bg:#fbfbfa;--card:#fff;--fg:#16150f;--mut:#6b6a63;--line:#e3e2dc;--accent:#1f4d3d;--bad:#a4262c;--ok:#1f4d3d;--radius:10px}}
-@media (prefers-color-scheme:dark){{:root{{--bg:#111110;--card:#191918;--fg:#ecebe4;--mut:#9a988f;--line:#2a2a27;--accent:#8fc7ae;--bad:#ff8a80;--ok:#8fc7ae}}}}
+:root{{color-scheme:dark;--bg:#121118;--card:#191822;--fg:#edeff3;--mut:#b1b8c5;--line:#2b2a37;--accent:#7ea6ff;--bad:#ff8a80;--ok:#3fe0cc;--radius:10px}}
+.logo{{width:40px;height:40px;flex:none}}
+.brand{{display:flex;gap:.75rem;align-items:center}}
 *{{box-sizing:border-box}}
 body{{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}}
 main{{max-width:64rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}}
@@ -368,9 +369,12 @@ p.muted{{color:var(--mut);font-size:.85rem}}
 </style></head>
 <body><main>
 <header>
-  <div>
-    <h1>Control panel run</h1>
-    <p class="sub">{store} - started {started}</p>
+  <div class="brand">
+    {logo}
+    <div>
+      <h1>Control panel run</h1>
+      <p class="sub">{store} - started {started}</p>
+    </div>
   </div>
   <ul class="stats">
     <li><b>{steps}</b><span>steps</span></li>
@@ -388,6 +392,7 @@ p.muted{{color:var(--mut);font-size:.85rem}}
 </main></body></html>
 "#,
             run = esc(&self.dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()),
+            logo = include_str!("../app/public/logo.svg").replacen("<svg ", "<svg class=\"logo\" aria-hidden=\"true\" ", 1),
             store = esc(store),
             started = esc(&self.started),
             steps = lines.len(),
@@ -842,6 +847,17 @@ mod tests {
         let line = s.lines().first().cloned().expect("one line");
         assert_eq!(line.pointer("/undo/name").and_then(Value::as_str), Some("Name"));
         assert_eq!(line.get("reverts"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn the_html_report_is_dark_and_carries_the_logo() {
+        let mut s = test_session("themed-report").expect("session");
+        s.event(test_event("goto", true, None), None).expect("event");
+        s.stop("https://store.test").expect("report");
+        let html = fs::read_to_string(s.dir.join("report.html")).expect("report.html");
+        assert!(html.contains("--bg:#121118"), "the report is not on the logo's dark background");
+        assert!(html.contains("<svg class=\"logo\""), "the report carries no logo");
+        assert!(!html.contains("prefers-color-scheme"), "the report still follows a light theme");
     }
 
     #[test]

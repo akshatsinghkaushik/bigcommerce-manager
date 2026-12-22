@@ -3,8 +3,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Run 2026-12-16-081423-sample-run</title>
 <style>
-:root{color-scheme:light dark;--bg:#fbfbfa;--card:#fff;--fg:#16150f;--mut:#6b6a63;--line:#e3e2dc;--accent:#1f4d3d;--bad:#a4262c;--ok:#1f4d3d;--radius:10px}
-@media (prefers-color-scheme:dark){:root{--bg:#111110;--card:#191918;--fg:#ecebe4;--mut:#9a988f;--line:#2a2a27;--accent:#8fc7ae;--bad:#ff8a80;--ok:#8fc7ae}}
+:root{color-scheme:dark;--bg:#121118;--card:#191822;--fg:#edeff3;--mut:#b1b8c5;--line:#2b2a37;--accent:#7ea6ff;--bad:#ff8a80;--ok:#3fe0cc;--radius:10px}
+.logo{width:40px;height:40px;flex:none}
+.brand{display:flex;gap:.75rem;align-items:center}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;-webkit-font-smoothing:antialiased}
 main{max-width:64rem;margin:0 auto;padding:2.5rem 1.25rem 4rem}
@@ -33,9 +34,26 @@ p.muted{color:var(--mut);font-size:.85rem}
 </style></head>
 <body><main>
 <header>
-  <div>
+  <div class="brand">
+    <svg class="logo" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="mark" gradientUnits="userSpaceOnUse" x1="14" y1="47" x2="46" y2="15">
+      <stop offset="0" stop-color="#0d52ff"/>
+      <stop offset="0.55" stop-color="#099aee"/>
+      <stop offset="1" stop-color="#03e8db"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#121118"/>
+  <g fill="url(#mark)">
+    <path d="M14 46.71h3.19L39.24 24.86v12.93h2.25V19.46z"/>
+    <path d="M43.75 17.23v22.78H32.49l-2.25 2.24H46V15z"/>
+    <path d="M35.39 31.41 19.96 46.71H46v-2.23H25.4l11.59-11.49v-3.15z"/>
+  </g>
+</svg>
+    <div>
     <h1>Control panel run</h1>
     <p class="sub">https://store-g2h5i5tjyh.mybigcommerce.com - started 2026-12-16T08:14:23Z</p>
+  </div>
   </div>
   <ul class="stats">
     <li><b>4</b><span>steps</span></li>

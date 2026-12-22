@@ -220,7 +220,7 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: sixteen checks in
+- The window in a browser, on fixed data: seventeen checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
   the operations list, update offers, the store setup, a turn listing its
   actions, the stop button and putting an action back.
@@ -261,12 +261,25 @@ A run on the store is recorded by `scripts/record-operation.py` from the
 manager's own screencast. The rules for both are in the
 [changelog-and-gifs](agents/skills/changelog-and-gifs.md) skill.
 
-## The icon
+## The logo and colours
 
-The app icon is the BigCommerce mark, rendered from the official SVG at 1024. The
-project is not affiliated with or endorsed by BigCommerce. The mark is used here
-because the app drives their product, and it is the only branded asset in the
-repository.
+The app uses the dark version of the B2B Edition mark: the blue to teal gradient
+on `#121118`. The mark's shape comes from the public logo mark on
+bigcommerce.com. The project is not affiliated with or endorsed by BigCommerce.
+The mark is used because the app drives their product.
+
+`app/public/logo.svg` is the one source of the logo. The window shows it, the
+HTML report embeds it, and `node scripts/make-icons.mjs` (run in `app`) makes
+every app icon from it.
+
+| Token | Value | Used for |
+| --- | --- | --- |
+| `--bg` | `#121118` | the window and report background |
+| `--primary` | `#0D52FF` | filled buttons |
+| `--accent` | `#7EA6FF` | links and highlights on the dark background |
+| `--ok` | `#3FE0CC` | done and connected |
+| `--warn` | `#F5B84A` | needs attention |
+| `--bad` | `#FF8A80` | failed |
 
 ## Releases
 

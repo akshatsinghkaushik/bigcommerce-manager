@@ -231,3 +231,12 @@ test('an action over a second shows its time in seconds', async () => {
   assert.ok(times.includes('900ms') || times.includes('1.6s'), `no short action time in ${times}`);
   assert.equal(times.includes('16s'), false);
 });
+
+test('the window uses the dark logo and its colours', async () => {
+  await open();
+  assert.equal(await page.locator('#titlebar img.logo').evaluate((img) => img.complete && img.naturalWidth > 0), true);
+  const colour = (selector, property) => page.locator(selector).first().evaluate((node, name) => getComputedStyle(node)[name], property);
+  assert.equal(await colour('body', 'backgroundColor'), 'rgb(18, 17, 24)');
+  assert.equal(await colour('#send', 'backgroundColor'), 'rgb(13, 82, 255)');
+  assert.equal(await colour('#send', 'color'), 'rgb(255, 255, 255)');
+});

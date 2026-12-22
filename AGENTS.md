@@ -150,6 +150,10 @@ process: see `tests/revert_live.rs`.
 - **An update is installed only when it is newer.** `update_install` refuses
   otherwise, so a restart during an update cannot install the same version
   again in a loop.
+- **One logo, one palette.** `app/public/logo.svg` is the only logo file to edit.
+  Run `node scripts/make-icons.mjs` after it changes. The window takes colours
+  from the tokens in `app/src/style.css`, and the report has the same values in
+  `src/session.rs`. Change both together. Everything is dark.
 - **The window title bar has no buttons.** It is the drag region. Actions
   belong in a pane or in Settings.
 - **A value action records what it replaced.** The handler puts `__undo` in its

@@ -121,6 +121,11 @@ bigcommerce-manager session list     # recent runs
 bigcommerce-manager session stop     # finalise: reports and video
 ```
 
+## How a report looks
+
+`report.html` is dark, with the logo in its header and the same colours as the
+app. See [app.md](app.md#the-logo-and-colours).
+
 ## What an action replaced
 
 An action that changes a value also records what it replaced, so a later call

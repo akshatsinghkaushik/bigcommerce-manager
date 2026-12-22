@@ -5,6 +5,15 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **The app has the B2B Edition look.** The icon, the title bar logo and the
+  colours now use the dark version of the B2B Edition mark: a blue to teal
+  gradient on near black, with blue buttons. Warnings stay amber.
+  ![The app in the new colours](docs/media/app/app-tour.gif)
+
+- **The run report matches the app.** `report.html` is dark, carries the logo and
+  uses the same colours. It no longer switches to a light page.
+  ![A run report in the new colours](docs/media/changelog/report-theme.gif)
+
 - **Action times read correctly.** Any action over a second showed ten times its
   real time, so 7.1 seconds read as `71s`. Times now show as `7.1s`.
   ![Actions listed with their times while the agent works](docs/media/changelog/agent-trail.gif)
