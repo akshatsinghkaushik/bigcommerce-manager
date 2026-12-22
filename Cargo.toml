@@ -1,6 +1,6 @@
 [package]
 name = "bigcommerce-manager"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "MCP server that drives the BigCommerce control panel in a headless Chrome it owns, with step by step audit logging and video recording"
 license = "GPL-3.0-or-later"

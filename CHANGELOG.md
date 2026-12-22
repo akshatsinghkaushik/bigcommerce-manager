@@ -5,6 +5,8 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 - **The app has the B2B Edition look.** The icon, the title bar logo and the
   colours now use the dark version of the B2B Edition mark: a blue to teal
   gradient on near black, with blue buttons. Warnings stay amber.

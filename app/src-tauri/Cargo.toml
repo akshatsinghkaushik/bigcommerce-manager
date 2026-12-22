@@ -1,6 +1,6 @@
 [package]
 name = "bigcommerce-manager-app"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 description = "Desktop shell for bigcommerce-manager: live view of the driven browser, a chat agent, and the audit trail"
 
