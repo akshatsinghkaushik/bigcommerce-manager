@@ -152,6 +152,7 @@ fn call(ops: &mut AdminOps, name: &str, a: &Value) -> Result<String> {
         )?),
         "bc_screenshot" => text(ops.screenshot(opt_str(a, "label").unwrap_or("shot"))?),
         "bc_session" => text(ops.control(opt_str(a, "action").unwrap_or("status"), opt_str(a, "label"))?),
+        "bc_revert" => text(ops.revert(a.get("seq").and_then(Value::as_u64).ok_or_else(|| AppError::new("bad_request", "missing required argument \"seq\""))?)?),
         "bc_nav" => text(ops.nav(opt_str(a, "query"))?),
         "bc_access" => {
             let r = ops.access(opt_str(a, "role"));
@@ -419,6 +420,17 @@ fn tools() -> Value {
                 "action": { "type": "string", "enum": ["status", "start", "stop", "log", "list"] },
                 "label": { "type": "string" }
             } },
+            "annotations": { "openWorldHint": true }
+        },
+        {
+            "name": "bc_revert",
+            "title": "Put back an action",
+            "description": "Put back what an earlier action of this run replaced: text typed into a field, a checkbox or radio state, a select choice, a set of checkboxes, or the page the run was on before a navigation. Give the action's seq from bc_session log. The revert can be reverted in turn, which applies the original action again. It puts values back on the page. It does not undo anything a click or Enter already saved, sent or deleted.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "seq": { "type": "integer", "description": "the seq of the action to put back, from bc_session log" } },
+                "required": ["seq"]
+            },
             "annotations": { "openWorldHint": true }
         },
         {

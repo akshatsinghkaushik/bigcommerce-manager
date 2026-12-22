@@ -24,6 +24,8 @@ struct App {
     models: models::Store,
     history: Mutex<Vec<Value>>,
     ops: ops::Ops,
+    turn: agent::Turn,
+    stop: std::sync::atomic::AtomicBool,
 }
 
 fn configured_store() -> Option<String> {
@@ -102,7 +104,9 @@ fn mcp_call(name: String, args: Option<Value>, state: State<'_, App>) -> Value {
 #[tauri::command]
 async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, String> {
     let mut history = state.history.lock().map_err(|e| e.to_string())?.clone();
-    let (reply, steps) = agent::run_turn(&state.manager, &mut history, &text).await?;
+    state.stop.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (reply, steps) =
+        agent::run_turn(&state.manager, &mut history, &text, &state.turn, &state.stop).await?;
     *state.history.lock().map_err(|e| e.to_string())? = history;
     Ok(json!({
         "reply": reply,
@@ -136,6 +140,19 @@ fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
     };
     let signed = signed_in && message.contains("\"signedIn\": true");
     Ok(json!({ "signedIn": signed, "message": message }))
+}
+
+#[tauri::command]
+fn turn_state(state: State<'_, App>) -> Value {
+    let mut turn = state.turn.snapshot();
+    turn["stopping"] = json!(state.stop.load(std::sync::atomic::Ordering::SeqCst));
+    turn
+}
+
+/// Ask the running turn to stop. The action in flight finishes first.
+#[tauri::command]
+fn agent_cancel(state: State<'_, App>) {
+    state.stop.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -295,6 +312,8 @@ fn new_app(handle: AppHandle) -> App {
         model: llama::Model::new(handle.clone()),
         models: models::Store::new(llama::data_dir()),
         history: Mutex::new(Vec::new()),
+        turn: agent::Turn::default(),
+        stop: std::sync::atomic::AtomicBool::new(false),
         ops: ops::Ops::new(move |op| {
             ops::record(&root, op);
             let _ = handle.emit("op", op.clone());
@@ -326,6 +345,8 @@ fn main() {
             mcp_tools,
             mcp_call,
             agent_message,
+            agent_cancel,
+            turn_state,
             live_state,
             artifacts,
             store_set,

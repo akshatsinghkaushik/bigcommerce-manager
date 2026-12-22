@@ -193,16 +193,21 @@ impl AdminOps {
             Ok(v) => v,
             Err(err) => {
                 let shot = if is_mutating(tool) { self.shot(&label) } else { None };
-                self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls);
+                self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls, None, None);
                 return Err(err);
             }
         };
-        let summary = out
+        let (undo, reverts, summary) = out
             .as_object_mut()
-            .and_then(|obj| obj.remove("__summary"))
-            .and_then(|v| v.as_str().map(str::to_string));
+            .map(|obj| {
+                let summary = obj.remove("__summary").and_then(|v| v.as_str().map(str::to_string));
+                let undo = obj.remove("__undo");
+                let reverts = obj.remove("__reverts").and_then(|v| v.as_u64());
+                (undo, reverts, summary)
+            })
+            .unwrap_or((None, None, None));
         let shot = if is_mutating(tool) { self.shot(&label) } else { None };
-        self.record(tool, args, label, started, true, summary, None, shot, calls);
+        self.record(tool, args, label, started, true, summary, None, shot, calls, undo, reverts);
         if let Some(obj) = out.as_object_mut() {
             obj.insert("network".into(), json!(out_network));
         }
@@ -221,6 +226,8 @@ impl AdminOps {
         error: Option<String>,
         shot: Option<String>,
         network: Vec<Value>,
+        undo: Option<Value>,
+        reverts: Option<u64>,
     ) {
         let section = self.where_am_i();
         let url = self.last.url.clone();
@@ -237,6 +244,8 @@ impl AdminOps {
                 summary,
                 error,
                 network,
+                undo,
+                reverts,
             },
             shot,
         );
@@ -496,6 +505,7 @@ impl AdminOps {
 
     pub fn open(&mut self, path: Option<&str>) -> Result<Value> {
         self.trace("goto", json!({ "path": path }), "open control panel".into(), |ops| {
+            let left = ops.last.url.clone();
             let store = ops.cfg.store_url.clone();
             let url = path.map(|p| absolute_url(&store, p)).unwrap_or_else(|| format!("{store}/manage/dashboard"));
             ops.browser()?.goto(&url)?;
@@ -503,6 +513,7 @@ impl AdminOps {
             Ok(json!({
                 "url": ops.last.url,
                 "section": ops.last.section,
+                "__undo": undo_location(&left, &ops.last.url),
                 "__summary": format!("opened {}", ops.last.section),
             }))
         })
@@ -510,6 +521,7 @@ impl AdminOps {
 
     pub fn goto(&mut self, path: &str) -> Result<Value> {
         self.trace("goto", json!({ "path": path }), format!("go to {path}"), |ops| {
+            let left = ops.last.url.clone();
             let target = absolute_url(&ops.cfg.store_url, path);
             ops.browser()?.goto(&target)?;
             ops.touch();
@@ -517,6 +529,7 @@ impl AdminOps {
                 "url": ops.last.url,
                 "section": ops.last.section,
                 "page": ops.last.page,
+                "__undo": undo_location(&left, &ops.last.url),
                 "__summary": format!("went to {}{}", ops.last.section, if ops.last.page.is_empty() { String::new() } else { format!(" / {}", ops.last.page) }),
             }))
         })
@@ -611,88 +624,83 @@ impl AdminOps {
             (_, _, Some(t)) => format!("type into \"{t}\""),
             _ => "type".to_string(),
         };
-        let args = json!({ "ref": ref_, "selector": selector, "text": text, "submit": submit });
+        let args = json!({ "ref": ref_, "selector": selector, "text": text, "value": value, "submit": submit });
         self.trace("type", args, label, |ops| {
             let target = match ref_ {
                 Some(r) => ops.resolve_ref(r)?,
-                // Click a field, then type with no target: use the focused field.
                 None if selector.is_none() && text.is_none() => json!({ "focused": true }),
                 None => json!({ "selector": selector, "text": text }),
             };
-            let hit = {
-                let browser = ops.browser()?;
-                if target.get("p").is_some() {
-                    browser.op("locate", target.clone())?
-                } else {
-                    browser.op("seek", target.clone())?
-                }
-            };
-            if hit.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(AppError::new(
-                    "not_found",
-                    hit.get("reason").and_then(Value::as_str).unwrap_or("field not found").to_string(),
-                ));
-            }
-            let name = hit.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            // Typing into a button silently does nothing; say so instead.
-            if hit.get("typeable").and_then(Value::as_bool) == Some(false) {
-                return Err(AppError::new(
-                    "not_a_field",
-                    format!("\"{name}\" is a {}; target a text field instead", hit.get("role").and_then(Value::as_str).unwrap_or("control")),
-                ));
-            }
-            let x = hit.get("x").and_then(Value::as_i64).unwrap_or(-1);
-            let y = hit.get("y").and_then(Value::as_i64).unwrap_or(-1);
-            {
-                let browser = ops.browser()?;
-                // Focus the field in-page; a click at its coordinates can land
-                // on whatever is under the point after the list scrolled.
-                let focused = hit.get("p").is_some()
-                    && browser
-                        .op("focus", json!({ "f": hit.get("f"), "p": hit.get("p"), "m": hit.get("m") }))
-                        .map(|v| v.get("ok").and_then(Value::as_bool) == Some(true))
-                        .unwrap_or(false);
-                if !focused {
-                    browser.click_point(x, y)?;
-                }
-                // Replace, do not append: empty the field through its native
-                // setter first, which a controlled input picks up.
-                let _ = browser.op("clearField", json!({ "f": hit.get("f"), "p": hit.get("p") }));
-                browser.insert_text(value)?;
-                if submit {
-                    browser.key("Enter")?;
-                }
-                browser.settle(8000);
-            }
-            // Read the field back: a controlled input that ignored the
-            // keystrokes must look different from one that took them. Use the
-            // element found before typing: with the focused fallback the field
-            // has usually lost focus by now, and Enter may have navigated.
-            let concrete = if hit.get("p").is_some() || hit.get("m").and_then(Value::as_str).is_some() {
-                json!({ "f": hit.get("f"), "p": hit.get("p"), "m": hit.get("m") })
-            } else {
-                target.clone()
-            };
-            let after = {
-                let browser = ops.browser()?;
-                if concrete.get("p").is_some() || concrete.get("m").and_then(Value::as_str).is_some() {
-                    browser.op("locate", concrete)
-                } else {
-                    browser.op("seek", concrete)
-                }
-            };
-            let got = after
-                .ok()
-                .and_then(|v| v.get("value").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_default();
+            let (name, before, after) = ops.type_value(&target, value, submit)?;
             Ok(json!({
                 "field": name,
                 "typed": value,
-                "value": got,
+                "value": after,
                 "submitted": submit,
+                "__undo": undo_text(&name, &before, &after),
                 "__summary": format!("typed into \"{name}\"{}", if submit { " and pressed Enter" } else { "" }),
             }))
         })
+    }
+
+    /// Put text into a field and report the field's name, what it held before
+    /// and what it holds now. `target` is what `locate` or `seek` takes.
+    fn type_value(&mut self, target: &Value, value: &str, submit: bool) -> Result<(String, String, String)> {
+        let hit = self.find_field(target)?;
+        let name = hit.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        if hit.get("typeable").and_then(Value::as_bool) == Some(false) {
+            return Err(AppError::new(
+                "not_a_field",
+                format!("\"{name}\" is a {}; target a text field instead", hit.get("role").and_then(Value::as_str).unwrap_or("control")),
+            ));
+        }
+        let before = hit.get("value").and_then(Value::as_str).unwrap_or("").to_string();
+        let x = hit.get("x").and_then(Value::as_i64).unwrap_or(-1);
+        let y = hit.get("y").and_then(Value::as_i64).unwrap_or(-1);
+        let concrete = if hit.get("p").is_some() || hit.get("m").and_then(Value::as_str).is_some() {
+            json!({ "f": hit.get("f"), "p": hit.get("p"), "m": hit.get("m") })
+        } else {
+            target.clone()
+        };
+        {
+            let browser = self.browser()?;
+            let focused = hit.get("p").is_some()
+                && browser
+                    .op("focus", json!({ "f": hit.get("f"), "p": hit.get("p"), "m": hit.get("m") }))
+                    .map(|v| v.get("ok").and_then(Value::as_bool) == Some(true))
+                    .unwrap_or(false);
+            if !focused {
+                browser.click_point(x, y)?;
+            }
+            let _ = browser.op("clearField", json!({ "f": hit.get("f"), "p": hit.get("p") }));
+            browser.insert_text(value)?;
+            if submit {
+                browser.key("Enter")?;
+            }
+            browser.settle(8000);
+        }
+        let after = self.find_field(&concrete)
+            .ok()
+            .and_then(|v| v.get("value").and_then(Value::as_str).map(str::to_string))
+            .unwrap_or_default();
+        Ok((name, before, after))
+    }
+
+    /// Find a field by frame path, selector or label, or say it is not there.
+    fn find_field(&mut self, target: &Value) -> Result<Value> {
+        let browser = self.browser()?;
+        let hit = if target.get("p").is_some() {
+            browser.op("locate", target.clone())?
+        } else {
+            browser.op("seek", target.clone())?
+        };
+        if hit.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(AppError::new(
+                "not_found",
+                hit.get("reason").and_then(Value::as_str).unwrap_or("field not found").to_string(),
+            ));
+        }
+        Ok(hit)
     }
 
     pub fn select(
@@ -710,18 +718,32 @@ impl AdminOps {
         self.trace("select", args, label, |ops| {
             let target = match ref_ {
                 Some(r) => ops.resolve_ref(r)?,
-                None => ops.browser()?.op("seek", json!({ "selector": selector, "text": text }))?,
+                None => json!({ "selector": selector, "text": text }),
             };
-            let result = ops.browser()?.op(
-                "setValue",
-                json!({ "f": target.get("f"), "p": target.get("p"), "value": value }),
-            )?;
-            ops.browser()?.settle(8000);
-            Ok(json!({ "selected": value, "result": result, "__summary": format!("selected \"{value}\"") }))
+            let (name, before, after) = ops.set_selected(&target, value)?;
+            Ok(json!({
+                "selected": value,
+                "value": after,
+                "__undo": undo_selected(&name, &before, &after),
+                "__summary": format!("selected \"{value}\""),
+            }))
         })
     }
 
-    /// Check or uncheck a checkbox or radio, by ref or visible label.
+    /// Set a select's value and report its name, the value before and the value now.
+    fn set_selected(&mut self, target: &Value, value: &str) -> Result<(String, String, String)> {
+        let hit = self.find_field(target)?;
+        let name = hit.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let before = hit.get("value").and_then(Value::as_str).unwrap_or("").to_string();
+        let result = self.browser()?.op(
+            "setValue",
+            json!({ "f": hit.get("f"), "p": hit.get("p"), "value": value }),
+        )?;
+        self.browser()?.settle(8000);
+        let after = result.get("value").and_then(Value::as_str).unwrap_or("").to_string();
+        Ok((name, before, after))
+    }
+
     pub fn check(&mut self, ref_: Option<&Value>, selector: Option<&str>, text: Option<&str>, state: Option<bool>) -> Result<Value> {
         let args = json!({ "ref": ref_, "selector": selector, "text": text, "state": state });
         let label = format!("check {} {:?}", text.or(selector).unwrap_or("ref"), state);
@@ -730,55 +752,169 @@ impl AdminOps {
                 Some(r) => ops.resolve_ref(r)?,
                 None => json!({ "selector": selector, "text": text }),
             };
-            let hit = {
-                let browser = ops.browser()?;
-                if target.get("p").is_some() {
-                    browser.op("locate", target.clone())?
-                } else {
-                    browser.op("seek", target.clone())?
-                }
-            };
-            if hit.get("ok").and_then(Value::as_bool) != Some(true) {
-                return Err(AppError::new(
-                    "not_found",
-                    hit.get("reason").and_then(Value::as_str).unwrap_or("no checkbox matched").to_string(),
-                ));
-            }
-            // locate answers with coordinates, seek with a frame and path: the
-            // node to toggle is whichever of the two actually carries them.
-            let node = if target.get("p").is_some() { target } else { hit };
-            let result = ops.browser()?.op(
-                "setChecked",
-                json!({ "f": node.get("f"), "p": node.get("p"), "checked": state }),
-            )?;
-            let name = result.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-            let checked = result.get("checked").and_then(Value::as_bool).unwrap_or(false);
+            let (name, before, after) = ops.set_checked(&target, state)?;
             Ok(json!({
                 "field": name,
-                "checked": checked,
-                "__summary": format!("{} \"{name}\"", if checked { "checked" } else { "unchecked" }),
+                "checked": after,
+                "__undo": undo_checked(&name, before, after),
+                "__summary": format!("{} \"{name}\"", if after { "checked" } else { "unchecked" }),
             }))
         })
     }
 
-    /// Set many labelled checkboxes in one pass, on and off together.
+    /// Set one checkbox or radio and report its name, its state before and its state now.
+    fn set_checked(&mut self, target: &Value, state: Option<bool>) -> Result<(String, bool, bool)> {
+        let hit = self.find_field(target)?;
+        let before = hit.get("checked").and_then(Value::as_bool).unwrap_or(false);
+        let node = if target.get("p").is_some() { target } else { &hit };
+        let mut set = json!({ "f": node.get("f"), "p": node.get("p") });
+        if let Some(want) = state {
+            set["checked"] = json!(want);
+        }
+        let result = self.browser()?.op("setChecked", set)?;
+        let name = result.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let after = result.get("checked").and_then(Value::as_bool).unwrap_or(false);
+        Ok((name, before, after))
+    }
+
     pub fn check_many(&mut self, on: &[String], off: &[String]) -> Result<Value> {
         let args = json!({ "on": on, "off": off });
         self.trace("check_many", args, format!("check {} on, {} off", on.len(), off.len()), |ops| {
+            let mut names: Vec<String> = on.iter().cloned().collect();
+            names.extend(off.iter().cloned());
+            let was = ops.browser()?.op("readChecked", json!({ "names": names }))?;
             let r = ops.browser()?.op("setCheckedMany", json!({ "on": on, "off": off }))?;
             let changed = r.get("changed").and_then(Value::as_u64).unwrap_or(0);
             let missed = r.get("missed").and_then(Value::as_array).cloned().unwrap_or_default();
             let not_found = r.get("notFound").and_then(Value::as_array).cloned().unwrap_or_default();
+            let mut undo: Vec<Value> = Vec::new();
+            for item in was.get("values").and_then(Value::as_array).into_iter().flatten() {
+                let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                if on.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                    undo.push(undo_checked(&name, item.get("checked").and_then(Value::as_bool).unwrap_or(false), true));
+                } else {
+                    undo.push(undo_checked(&name, item.get("checked").and_then(Value::as_bool).unwrap_or(false), false));
+                }
+            }
             Ok(json!({
                 "changed": changed,
                 "missed": missed,
                 "notFound": not_found,
+                "__undo": json!({ "kind": "checked_many", "items": undo }),
                 "__summary": format!("set {changed} checkboxes"),
             }))
         })
     }
 
-    /// Turn the page of a list and report what the next page holds.
+    /// Put back what an earlier action of this run replaced. A revert is an
+    /// action of its own and records what it replaced, so it can be reverted
+    /// in turn, which applies the original action again.
+    pub fn revert(&mut self, seq: u64) -> Result<Value> {
+        self.trace("revert", json!({ "seq": seq }), format!("revert action {seq}"), |ops| {
+            let line = ops
+                .session
+                .as_ref()
+                .ok_or_else(|| AppError::new("no_session", "there is no run to revert in"))?
+                .action(seq)
+                .map_err(|message| AppError::new("not_revertible", message))?;
+            let tool = line.get("tool").and_then(Value::as_str).unwrap_or("action").to_string();
+            let undo = line
+                .get("undo")
+                .filter(|u| !u.is_null())
+                .cloned()
+                .ok_or_else(|| AppError::new("not_revertible", format!("action {seq} ({tool}) did not change a value that can be put back")))?;
+            let (newest, undone) = ops
+                .session
+                .as_ref()
+                .map(|s| s.chain_head(seq))
+                .unwrap_or((seq, false));
+            if newest != seq {
+                let state = if undone { "was put back by" } else { "is in place again through" };
+                let next = if undone { "to apply it again" } else { "to undo it again" };
+                return Err(AppError::new(
+                    "not_the_newest",
+                    format!("action {seq} {state} action {newest}. Revert {newest} {next}."),
+                ));
+            }
+            let page = line.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let (undone, summary, reopened) = ops.apply_undo(&undo, &page)?;
+            Ok(json!({
+                "reverted": seq,
+                "reopened": reopened,
+                "summary": summary,
+                "__undo": undone,
+                "__reverts": seq,
+                "__summary": summary,
+            }))
+        })
+    }
+
+    /// Apply one recorded recipe and return the recipe for undoing this call.
+    fn apply_undo(&mut self, undo: &Value, page: &str) -> Result<(Value, String, bool)> {
+        let kind = undo.get("kind").and_then(Value::as_str).unwrap_or("").to_string();
+        let name = undo.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        let target = json!({ "text": name });
+        match kind.as_str() {
+            "location" => {
+                let left = self.last.url.clone();
+                let before = undo.get("before").and_then(Value::as_str).unwrap_or("").to_string();
+                self.browser()?.goto(&before)?;
+                self.touch();
+                Ok((undo_location(&left, &before), format!("went back to {}", undo_page_name(&before)), false))
+            }
+            "text" => {
+                let reopened = self.return_to(page)?;
+                let before = undo.get("before").and_then(Value::as_str).unwrap_or("").to_string();
+                let (found, now, restored) = self.type_value(&target, &before, false)?;
+                Ok((undo_text(&found, &now, &restored), reopened_note(reopened, &format!("put the earlier text back in \"{found}\"")), reopened))
+            }
+            "checked" => {
+                let reopened = self.return_to(page)?;
+                let before = undo.get("before").and_then(Value::as_bool).unwrap_or(false);
+                let (found, now, restored) = self.set_checked(&target, Some(before))?;
+                Ok((undo_checked(&found, now, restored), reopened_note(reopened, &format!("{} \"{found}\"", if restored { "checked" } else { "unchecked" })), reopened))
+            }
+            "selected" => {
+                let reopened = self.return_to(page)?;
+                let before = undo.get("before").and_then(Value::as_str).unwrap_or("").to_string();
+                let (found, now, restored) = self.set_selected(&target, &before)?;
+                Ok((undo_selected(&found, &now, &restored), reopened_note(reopened, &format!("put the earlier choice back in \"{found}\"")), reopened))
+            }
+            "checked_many" => {
+                let reopened = self.return_to(page)?;
+                let mut on: Vec<String> = Vec::new();
+                let mut off: Vec<String> = Vec::new();
+                let mut count = 0;
+                for item in undo.get("items").and_then(Value::as_array).into_iter().flatten() {
+                    let label = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    if label.is_empty() {
+                        continue;
+                    }
+                    count += 1;
+                    if item.get("before").and_then(Value::as_bool).unwrap_or(false) {
+                        on.push(label);
+                    } else {
+                        off.push(label);
+                    }
+                }
+                self.browser()?.op("setCheckedMany", json!({ "on": on, "off": off }))?;
+                let undone = undo_checked_many(undo.get("items"));
+                Ok((undone, reopened_note(reopened, &format!("put back {count} checkboxes")), reopened))
+            }
+            other => Err(AppError::new("not_revertible", format!("nothing knows how to put back a {other}"))),
+        }
+    }
+
+    /// Go back to the page an action happened on, unless we are already there.
+    fn return_to(&mut self, page: &str) -> Result<bool> {
+        if page.is_empty() || same_page(&self.last.url, page) {
+            return Ok(false);
+        }
+        self.browser()?.goto(page)?;
+        self.touch();
+        Ok(true)
+    }
+
     pub fn next_page(&mut self, direction: &str) -> Result<Value> {
         let label = format!("page {direction}");
         self.trace("next_page", json!({ "direction": direction }), label, |ops| {
@@ -1052,11 +1188,68 @@ impl AdminOps {
     }
 }
 
+/* ------------------------------------------------------- undo recipes */
+
+fn undo_location(left: &str, reached: &str) -> Value {
+    json!({ "kind": "location", "before": left, "after": reached })
+}
+
+fn undo_text(name: &str, before: &str, after: &str) -> Value {
+    json!({ "kind": "text", "name": name, "before": before, "after": after })
+}
+
+fn undo_selected(name: &str, before: &str, after: &str) -> Value {
+    json!({ "kind": "selected", "name": name, "before": before, "after": after })
+}
+
+/// A group of checkboxes is undone as a group: each one's recipe is swapped.
+fn undo_checked_many(items: Option<&Value>) -> Value {
+    let swapped: Vec<Value> = items
+        .and_then(Value::as_array)
+        .map(|items| items.iter().cloned().map(swap_around).collect())
+        .unwrap_or_default();
+    json!({ "kind": "checked_many", "items": swapped })
+}
+
+fn undo_checked(name: &str, before: bool, after: bool) -> Value {
+    json!({ "kind": "checked", "name": name, "before": before, "after": after })
+}
+
+/// The recipe for the opposite of a change: what it put back becomes what a
+/// revert of it must put back.
+fn swap_around(item: Value) -> Value {
+    let mut swapped = item.clone();
+    swapped["before"] = item.get("after").cloned().unwrap_or(Value::Null);
+    swapped["after"] = item.get("before").cloned().unwrap_or(Value::Null);
+    swapped
+}
+
+/// Reopening a page drops whatever was typed on the current one and not
+/// saved, so the result says that it happened.
+fn reopened_note(reopened: bool, summary: &str) -> String {
+    if reopened {
+        format!("{summary}. The page was reopened, so entries on it that were not saved were lost")
+    } else {
+        summary.to_string()
+    }
+}
+
+fn undo_page_name(url: &str) -> String {
+    url.trim_start_matches("https://").trim_start_matches("http://").to_string()
+}
+
+/// Two addresses are the same page when their paths match, whatever query or
+/// fragment each carries: a filter typed on a list page stays on that page.
+fn same_page(a: &str, b: &str) -> bool {
+    let path = |url: &str| url.split(['?', '#']).next().unwrap_or("").to_string();
+    !a.is_empty() && !b.is_empty() && path(a) == path(b)
+}
+
 fn is_mutating(tool: &str) -> bool {
     matches!(
         tool,
         "goto" | "click" | "type" | "select" | "key" | "scroll" | "upload" | "check" | "check_many"
-            | "next_page" | "click_at"
+            | "next_page" | "click_at" | "revert"
     )
 }
 
@@ -1168,6 +1361,35 @@ pub fn format_page(page: &Value, mode: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_filter_query_does_not_make_a_list_a_different_page() {
+        assert!(same_page("https://s.test/manage/products", "https://s.test/manage/products?keyword=terrarium"));
+        assert!(same_page("https://s.test/manage/products?keyword=terrarium#top", "https://s.test/manage/products"));
+    }
+
+    #[test]
+    fn another_path_or_an_unknown_page_is_not_the_same_page() {
+        assert!(!same_page("https://s.test/manage/products", "https://s.test/manage/orders"));
+        assert!(!same_page("https://s.test/manage/products", ""));
+        assert!(!same_page("", ""));
+    }
+
+    #[test]
+    fn a_group_of_checkboxes_is_undone_as_a_group_with_each_one_swapped() {
+        let items = json!([{ "name": "a", "before": false, "after": true }, { "name": "b", "before": true, "after": false }]);
+        assert_eq!(
+            undo_checked_many(Some(&items)),
+            json!({ "kind": "checked_many", "items": [{ "name": "a", "before": true, "after": false }, { "name": "b", "before": false, "after": true }] })
+        );
+        assert_eq!(undo_checked_many(None), json!({ "kind": "checked_many", "items": [] }));
+    }
+
+    #[test]
+    fn the_opposite_of_a_change_swaps_what_it_replaced_with_what_it_left() {
+        let item = json!({ "name": "visible", "before": false, "after": true });
+        assert_eq!(swap_around(item), json!({ "name": "visible", "before": true, "after": false }));
+    }
 
     #[test]
     fn absolute_url_respects_slashes() {

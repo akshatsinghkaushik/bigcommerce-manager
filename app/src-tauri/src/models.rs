@@ -14,7 +14,7 @@ pub struct CatalogEntry {
     pub bytes: u64,
     pub licence: &'static str,
     pub note: &'static str,
-    pub tested: bool,
+    pub tests: &'static str,
 }
 
 pub const DEFAULT: &str = "qwen2.5-7b-instruct";
@@ -27,8 +27,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: llama::DEFAULT_MODEL_URL,
         bytes: 4_683_074_240,
         licence: "Apache 2.0",
-        note: "The default. The smallest model that passed the app's chat tests when they were written.",
-        tested: true,
+        note: "The default. It passes the three task turns. In its latest run it picked the wrong action to put back.",
+        tests: "passed-task-turns",
     },
     CatalogEntry {
         id: "qwen3.5-4b",
@@ -37,8 +37,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
         bytes: 2_740_937_888,
         licence: "Apache 2.0",
-        note: "Newer than the default and less than half the size. Needs a current llama.cpp server.",
-        tested: false,
+        note: "Passed all four chat tests. Less than half the size of the default.",
+        tests: "passed",
     },
     CatalogEntry {
         id: "qwen3-4b-instruct",
@@ -47,8 +47,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         bytes: 2_497_281_120,
         licence: "Apache 2.0",
-        note: "Answers in one pass with no thinking step, so its turns are short.",
-        tested: false,
+        note: "Failed two of four chat tests: it answered without moving to the other page, and could not find the action to put back.",
+        tests: "failed",
     },
     CatalogEntry {
         id: "ministral-3-3b-instruct",
@@ -57,8 +57,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Ministral-3-3B-Instruct-2512-GGUF/resolve/main/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
         bytes: 2_146_497_824,
         licence: "Apache 2.0",
-        note: "Built for tool calling. Its maker says to keep the tool list short and the temperature low.",
-        tested: false,
+        note: "Passed all four chat tests. The smallest model here. Its maker says to keep the tool list short and the temperature low.",
+        tests: "passed",
     },
     CatalogEntry {
         id: "gemma-4-e2b-it",
@@ -67,8 +67,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
         bytes: 3_106_738_272,
         licence: "Gemma Terms of Use",
-        note: "Google's small model with function calling. Its licence adds use restrictions the Apache models do not have.",
-        tested: false,
+        note: "Failed one of four chat tests: it could not find the action to put back. Its licence adds use restrictions the Apache models do not have.",
+        tests: "failed",
     },
     CatalogEntry {
         id: "qwen3.5-9b",
@@ -77,8 +77,8 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
         bytes: 5_680_522_464,
         licence: "Apache 2.0",
-        note: "The most capable option here and the slowest. For a machine with more memory than a laptop has.",
-        tested: false,
+        note: "Passed all four chat tests. The slowest model here.",
+        tests: "passed",
     },
 ];
 
@@ -145,7 +145,7 @@ impl Store {
             "sizeBytes": size,
             "licence": entry.licence,
             "note": entry.note,
-            "tested": entry.tested,
+            "tests": entry.tests,
             "present": self.is_present(entry),
         })
     }

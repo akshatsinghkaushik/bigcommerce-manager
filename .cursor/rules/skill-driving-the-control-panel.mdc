@@ -24,6 +24,23 @@ The listing is capped at 200 elements by default and says `truncated` when it
 hit the cap. Use `bc_query` for rows (`table tbody tr` is the stable selector;
 element ids change when a list reloads) and `bc_read` for prose.
 
+## Putting an action back
+
+- **Only values and page moves.** `bc_revert` with `seq` from `bc_session log`
+  puts back text, a checkbox, a select choice, a group of checkboxes, or the
+  page before a move. A click, a key press and an upload answer `not_revertible`.
+  Undo those on the page.
+- **The newest action only.** After a revert, the original answers
+  `not_the_newest` and names the revert to act on. Reverting that applies the
+  original again.
+- **It changes the page, not saved data.** A revert puts the old value back on
+  screen. If Enter or a click saved the change, the saved value stays.
+- **It may reopen a page.** When the action was on another page, the revert goes
+  there first and unsaved entries on the current page are lost. The result
+  carries `"reopened": true`.
+- **A missing field fails with `not_found`** and changes nothing. The field is
+  found again by its visible name, so a renamed field cannot be put back.
+
 ## Acting
 
 - **Refs are pinned.** A ref belongs to the page `bc_page` scanned: its frame

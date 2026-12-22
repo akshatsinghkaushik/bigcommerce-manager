@@ -173,6 +173,11 @@ const __bc = (() => {
     return el.getBoundingClientRect();
   }
 
+  // A checkbox or radio reports whether it is ticked; anything else reports nothing.
+  function checkedState(el) {
+    return { checked: el.type === 'checkbox' || el.type === 'radio' ? !!el.checked : null };
+  }
+
   function fieldValue(el) {
     if (el.value === undefined || el.value === null) return null;
     if (el.type === 'password') return null;
@@ -343,7 +348,7 @@ const __bc = (() => {
     const el = ref.p ? at(d.doc, ref.p) : deepQuery(d.doc, `[data-bc-ref="${ref.m}"]`);
     if (!el) return { ok: false, reason: 'element gone' };
     const pt = pointOf(d, el, true);
-    return { ok: true, f: Number(ref.f), p: ref.p ? pathOf(el) : undefined, m: ref.m, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...pt };
+    return { ok: true, f: Number(ref.f), p: ref.p ? pathOf(el) : undefined, m: ref.m, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
   }
 
   // Focus the element itself rather than clicking its coordinates, which can
@@ -412,7 +417,7 @@ const __bc = (() => {
         }
         if (el && shown(el)) {
           const pt = pointOf(d, el, true);
-          return { ok: true, f: i, p: pathOf(el), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...pt };
+          return { ok: true, f: i, p: pathOf(el), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
         }
       }
       if (byRole) {
@@ -455,7 +460,7 @@ const __bc = (() => {
         while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
         if (!shown(el)) continue;
         const pt = pointOf(ds[i], el, true);
-        return { ok: true, f: i, p: inShadow(el) ? undefined : pathOf(el), m: el.getAttribute('data-bc-ref') || undefined, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...pt };
+        return { ok: true, f: i, p: inShadow(el) ? undefined : pathOf(el), m: el.getAttribute('data-bc-ref') || undefined, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
       }
       return { ok: false, reason: 'no field is focused; click one first or give ref, selector or text' };
     }
@@ -642,6 +647,26 @@ const __bc = (() => {
     return { changed, missed, notFound };
   }
 
+  // Read checkbox states by label text in one pass, so a later call knows
+  // what to put back. A label that is not on the page reports null.
+  function readChecked(q) {
+    const ds = docs();
+    const want = (q.names || []).map((n) => coll(n).toLowerCase());
+    const seen = {};
+    for (const d of ds) {
+      let labels = [];
+      try { labels = Array.from(d.doc.querySelectorAll('label')); } catch (e) { continue; }
+      for (const label of labels) {
+        const text = coll(label.innerText).toLowerCase();
+        const ctl = label.control || null;
+        if (!want.includes(text) || seen[text] !== undefined) continue;
+        if (!ctl || (ctl.type !== 'checkbox' && ctl.type !== 'radio')) continue;
+        seen[text] = !!ctl.checked;
+      }
+    }
+    return { values: want.map((n) => ({ name: n, checked: seen[n] === undefined ? null : seen[n] })) };
+  }
+
   function scroll(q) {
     const ds = docs();
     let d = q.f != null ? ds[Number(q.f)] : null;
@@ -688,5 +713,5 @@ const __bc = (() => {
     return null;
   }
 
-  return { docs, scan, sig, locate, focus, seek, text, links, query, find, setValue, clearField, setChecked, setCheckedMany, scroll, node, roleOf, typeable };
+  return { docs, scan, sig, locate, focus, seek, text, links, query, find, setValue, clearField, setChecked, setCheckedMany, readChecked, scroll, node, roleOf, typeable, checkedState };
 })();

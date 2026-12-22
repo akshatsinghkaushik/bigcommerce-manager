@@ -22,6 +22,7 @@ Run every row. If a row does not apply, say why in your report.
 | 2 | Update the doc that owns the fact, from the table below | its prose still describes the old behaviour |
 | 3 | Update `README.md` when the change alters what the project does, how it is set up, what a person sees, a tool's name or a command | the README still shows the old state |
 | 4 | Regenerate anything generated. Never edit it directly: `knowledge/navmap.json` after a crawl, then `cargo build --release`, `docs/features/` after an inventory, the matrix after a permission run | generated output is older than its source |
+| 4a | Record the GIF for the change and write the changelog entry, as in `docs/agents/skills/changelog-and-gifs.md` |
 | 5 | Write a decision record in `docs/decisions/` only when you chose between approaches. Copy the template in its README and add a row to its index | a future reader would ask why it is like this |
 | 6 | Run `python3 scripts/check-docs.py` and fix everything it prints | a tool, a command or a link in the docs does not exist |
 
@@ -35,7 +36,9 @@ Run every row. If a row does not apply, say why in your report.
 | what a page offers, and whether it is supported | `docs/features/` (generated) |
 | a step-by-step task an agent can be asked to do | `docs/operations/` |
 | what a permission gates | `docs/features/permission-map.md` and the matrix (measured) |
-| the desktop app, its models, settings, operations and updates | `docs/app.md` |
+| the desktop app, its models, settings, operations, updates and action trail | `docs/app.md` |
+| what a person can do after each change, with a GIF | `CHANGELOG.md`, by the rules in `docs/agents/skills/changelog-and-gifs.md` |
+| how a tool is used in a task | `docs/operations/README.md` |
 | releases, signing, re-crawling | `docs/maintaining.md` |
 | a rule every agent must follow | `AGENTS.md`, mirrored to clients by `scripts/sync-agents.sh` |
 | a repeatable workflow | `docs/agents/skills/<name>.md` |

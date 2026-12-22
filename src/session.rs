@@ -27,6 +27,8 @@ pub struct Event {
     pub summary: Option<String>,
     pub error: Option<String>,
     pub network: Vec<Value>,
+    pub undo: Option<Value>,
+    pub reverts: Option<u64>,
 }
 
 pub struct Session {
@@ -111,6 +113,8 @@ impl Session {
             "screenshot": shot,
             "error": ev.error,
             "network": ev.network,
+            "undo": ev.undo,
+            "reverts": ev.reverts,
         });
         append_line(&self.dir.join("audit.jsonl"), &line.to_string())
     }
@@ -133,17 +137,62 @@ impl Session {
         let _ = append_line(&self.dir.join("frames.jsonl"), &line.to_string());
     }
 
-    pub fn tail(&self, limit: usize) -> Vec<Value> {
+    /// Every recorded action of the run, oldest first.
+    pub fn lines(&self) -> Vec<Value> {
         let Ok(raw) = fs::read_to_string(self.dir.join("audit.jsonl")) else {
             return Vec::new();
         };
-        let all: Vec<Value> = raw
-            .lines()
+        raw.lines()
             .filter(|l| !l.trim().is_empty())
             .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+            .collect()
+    }
+
+    pub fn tail(&self, limit: usize) -> Vec<Value> {
+        let all = self.lines();
         let skip = all.len().saturating_sub(limit);
         all[skip..].to_vec()
+    }
+
+    /// The action with a number, or the error that names what was found.
+    pub fn action(&self, seq: u64) -> std::result::Result<Value, String> {
+        let line = self
+            .lines()
+            .into_iter()
+            .find(|l| l.get("seq").and_then(Value::as_u64) == Some(seq))
+            .ok_or_else(|| format!("action {seq} is not in this run"))?;
+        let tool = line.get("tool").and_then(Value::as_str).unwrap_or("action").to_string();
+        if line.get("ok").and_then(Value::as_bool) != Some(true) {
+            return Err(format!("action {seq} ({tool}) failed, so there is nothing to put back"));
+        }
+        Ok(line)
+    }
+
+    /// Follow an action's reverts to the newest one. The number is the action
+    /// to act on next, and the flag says whether the first action is currently
+    /// undone: each revert flips that, so a reverted revert leaves it applied.
+    pub fn chain_head(&self, seq: u64) -> (u64, bool) {
+        let mut head = seq;
+        let mut undone = false;
+        let lines = self.lines();
+        loop {
+            let next = lines
+                .iter()
+                .filter(|l| {
+                    l.get("tool").and_then(Value::as_str) == Some("revert")
+                        && l.get("reverts").and_then(Value::as_u64) == Some(head)
+                        && l.get("ok").and_then(Value::as_bool) == Some(true)
+                })
+                .filter_map(|l| l.get("seq").and_then(Value::as_u64))
+                .max();
+            match next {
+                Some(revert) if revert > head => {
+                    head = revert;
+                    undone = !undone;
+                }
+                _ => return (head, undone),
+            }
+        }
     }
 
     /// Frames -> mp4, each frame held until the next one was taken.
@@ -708,6 +757,18 @@ mod tests {
         assert_eq!(now.as_bytes()[10], b'T');
     }
 
+    fn test_session(label: &str) -> Result<Session> {
+        static ROOT: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        ROOT.get_or_init(|| {
+            let root = std::env::temp_dir().join(format!("bcm-sessions-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            // Every test in this process then writes its runs under one folder
+            // that is thrown away when the process ends.
+            unsafe { std::env::set_var("BC_SESSIONS_ROOT", root) };
+        });
+        Session::create(&format!("{label}-{}", std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()))
+    }
+
     fn test_event(tool: &str, ok: bool, error: Option<&str>) -> Event {
         Event {
             tool: tool.to_string(),
@@ -720,12 +781,72 @@ mod tests {
             summary: Some(format!("{tool} ran")),
             error: error.map(str::to_string),
             network: Vec::new(),
+            undo: None,
+            reverts: None,
         }
     }
 
     #[test]
+    fn an_action_is_found_by_its_number_and_a_failed_one_is_refused() {
+        let mut s = test_session("lookup-run").expect("session");
+        s.event(test_event("goto", true, None), None).expect("event");
+        s.event(test_event("type", false, Some("not_a_field")), None).expect("event");
+        let found = s.action(1).expect("the first action");
+        assert_eq!(found.get("tool").and_then(Value::as_str), Some("goto"));
+        assert_eq!(s.action(2).unwrap_err(), "action 2 (type) failed, so there is nothing to put back");
+        assert_eq!(s.action(3).unwrap_err(), "action 3 is not in this run");
+    }
+
+    fn revert_of(seq: u64) -> Event {
+        let mut event = test_event("revert", true, None);
+        event.reverts = Some(seq);
+        event
+    }
+
+    #[test]
+    fn an_action_with_no_reverts_is_its_own_newest_and_is_applied() {
+        let mut s = test_session("revert-none-run").expect("session");
+        s.event(test_event("type", true, None), None).expect("event");
+        assert_eq!(s.chain_head(1), (1, false));
+    }
+
+    #[test]
+    fn a_revert_makes_the_action_undone_and_itself_the_newest() {
+        let mut s = test_session("revert-once-run").expect("session");
+        s.event(test_event("type", true, None), None).expect("event");
+        s.event(test_event("revert", false, Some("not_found")), None).expect("event");
+        s.event(revert_of(1), None).expect("event");
+        assert_eq!(s.chain_head(1), (3, true));
+        assert_eq!(s.chain_head(3), (3, false));
+    }
+
+    #[test]
+    fn a_reverted_revert_leaves_the_original_action_applied_again() {
+        let mut s = test_session("revert-twice-run").expect("session");
+        s.event(test_event("type", true, None), None).expect("event");
+        s.event(revert_of(1), None).expect("event");
+        s.event(revert_of(2), None).expect("event");
+        assert_eq!(s.chain_head(1), (3, false));
+        assert_eq!(s.chain_head(2), (3, true));
+        s.event(revert_of(3), None).expect("event");
+        assert_eq!(s.chain_head(1), (4, true));
+    }
+
+    #[test]
+    fn an_audit_line_keeps_what_the_action_replaced_and_what_it_reverts() {
+        let mut s = test_session("undo-line-run").expect("session");
+        let mut event = test_event("type", true, None);
+        event.undo = Some(json!({ "kind": "text", "name": "Name", "before": "", "after": "Orbit" }));
+        event.reverts = Some(4);
+        s.event(event, None).expect("event");
+        let line = s.lines().first().cloned().expect("one line");
+        assert_eq!(line.pointer("/undo/name").and_then(Value::as_str), Some("Name"));
+        assert_eq!(line.get("reverts"), Some(&json!(4)));
+    }
+
+    #[test]
     fn markdown_report_carries_a_table_a_failure_list_and_parseable_json() {
-        let mut s = Session::create("test-run").expect("session");
+        let mut s = test_session("test-run").expect("session");
         s.event(test_event("goto", true, None), None).expect("event");
         s.event(test_event("click", false, Some("not_found: boom")), None).expect("event");
         let md = s.markdown("https://store.test", false);
@@ -743,7 +864,7 @@ mod tests {
 
     #[test]
     fn network_calls_become_a_sequence_and_a_table() {
-        let mut s = Session::create("test-net").expect("session");
+        let mut s = test_session("test-net").expect("session");
         let mut ev = test_event("goto", true, None);
         ev.summary = Some("went to products".to_string());
         ev.network = vec![

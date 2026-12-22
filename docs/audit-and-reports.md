@@ -120,3 +120,37 @@ bigcommerce-manager session log      # last 50 audited steps
 bigcommerce-manager session list     # recent runs
 bigcommerce-manager session stop     # finalise: reports and video
 ```
+
+## What an action replaced
+
+An action that changes a value also records what it replaced, so a later call
+can put it back. Two more fields hold that. They are `null` on every other line.
+
+| Field | Meaning |
+| --- | --- |
+| `undo` | what the action replaced: the kind of change, the field's name, the value before and the value now |
+| `reverts` | on a revert, the `seq` of the action it put back |
+
+```json
+{"seq":13,"tool":"type","args":{"text":"Filter by Keyword","value":"terrarium","submit":false},
+ "ok":true,"undo":{"kind":"text","name":"Filter by Keyword","before":"","after":"terrarium"}}
+```
+
+| Kind | What it holds | Which actions |
+| --- | --- | --- |
+| `text` | `name`, `before`, `after` | `type` |
+| `checked` | `name`, `before`, `after` | `check` |
+| `checked_many` | `items`, each with `name`, `before`, `after` | `check_many` |
+| `selected` | `name`, `before`, `after` | `select` |
+| `location` | `before`, `after`: the addresses left and reached | `open`, `goto` |
+
+A click, a key press, a file upload and a read record no `undo`. There is no
+general way to put back a click, because it may have saved, sent or deleted
+something.
+
+A revert is an ordinary line with `tool` `revert`. It records what it put back
+in its own `undo`, so the line can be reverted in turn. To find out whether an
+action is in place or put back, start at its `seq` and follow the revert lines
+that name it, then the ones that name them. Each revert flips the answer. The
+newest line in that chain is the only one a revert accepts. See decision
+[0005](decisions/0005-what-can-be-put-back.md).

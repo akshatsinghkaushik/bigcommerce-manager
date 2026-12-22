@@ -1,5 +1,6 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { Audit } from './audit.js';
 
 // `?mock=1` renders the app against fixed data, the same convention the other
 // desktop apps use. It is what the docs GIFs are recorded from, and what the UI
@@ -7,25 +8,38 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 const PARAMS = new URLSearchParams(location.search);
 const MOCK = PARAMS.has('mock');
 
-const MODEL_STEPS = [
-  { tool: 'bc_goto', ok: true, summary: 'reached /manage/products' },
-  { tool: 'bc_type', ok: true, summary: 'typed "terrarium" into "Filter by Keyword", pressed Enter' },
-  { tool: 'bc_query', ok: true, summary: '2 rows for table tbody tr' },
+const STORE = 'https://store-g2h5i5tjyh.mybigcommerce.com/manage/products';
+
+const mockLines = () => [
+  { seq: 1, at: '2026-12-22T10:00:00Z', tool: 'goto', args: { path: '/manage/products' }, ok: true, summary: 'went to products', url: STORE, undo: { kind: 'location', before: 'https://store-g2h5i5tjyh.mybigcommerce.com/manage/dashboard', after: STORE } },
+  { seq: 2, at: '2026-12-22T10:00:04Z', tool: 'type', args: { text: 'Filter by Keyword', value: 'terrarium', submit: false }, ok: true, summary: 'typed into "Filter by Keyword"', url: STORE, undo: { kind: 'text', name: 'Filter by Keyword', before: '', after: 'terrarium' } },
+  { seq: 3, at: '2026-12-22T10:00:09Z', tool: 'query', args: { selector: 'table tbody tr' }, ok: true, summary: '2 rows for table tbody tr', url: STORE },
+  { seq: 4, at: '2026-12-22T10:00:12Z', tool: 'click', args: { text: 'Save' }, ok: true, summary: 'clicked button "Save"', url: STORE },
+  { seq: 5, at: '2026-12-22T10:00:20Z', tool: 'wait', args: { text: 'Saved' }, ok: false, error: 'timeout: "Saved" did not appear', summary: '', url: STORE },
+  ...mock.extra,
+];
+
+const CALLS = [
+  { tool: 'bc_goto', args: { path: '/manage/products' }, summary: 'went to products', ms: 900 },
+  { tool: 'bc_type', args: { text: 'Filter by Keyword', value: 'terrarium', submit: false }, summary: 'typed into "Filter by Keyword"', ms: 1600 },
+  { tool: 'bc_query', args: { selector: 'table tbody tr' }, summary: '2 rows for table tbody tr', ms: 700 },
 ];
 
 const mock = {
   serverLog: [],
   ops: [],
   models: {},
+  extra: [],
+  turn: null,
 };
 
 const CATALOG = [
-  { id: 'qwen2.5-7b-instruct', name: 'Qwen2.5 7B Instruct', bytes: 4683074240, licence: 'Apache 2.0', tested: true, note: 'The default. The smallest model that passed the app\'s chat tests when they were written.', present: true, sizeBytes: 4683074240 },
-  { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', bytes: 2740937888, licence: 'Apache 2.0', tested: false, note: 'Newer than the default and less than half the size. Needs a current llama.cpp server.', present: true, sizeBytes: 2740937888 },
-  { id: 'qwen3-4b-instruct', name: 'Qwen3 4B Instruct (2507)', bytes: 2497281120, licence: 'Apache 2.0', tested: false, note: 'Answers in one pass with no thinking step, so its turns are short.', present: false, sizeBytes: 0 },
-  { id: 'ministral-3-3b-instruct', name: 'Ministral 3 3B Instruct', bytes: 2146497824, licence: 'Apache 2.0', tested: false, note: 'Built for tool calling. Its maker says to keep the tool list short and the temperature low.', present: false, sizeBytes: 0 },
-  { id: 'gemma-4-e2b-it', name: 'Gemma 4 E2B', bytes: 3106738272, licence: 'Gemma Terms of Use', tested: false, note: 'Google\'s small model with function calling. Its licence adds use restrictions the Apache models do not have.', present: false, sizeBytes: 0 },
-  { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', bytes: 5680522464, licence: 'Apache 2.0', tested: false, note: 'The most capable option here and the slowest. For a machine with more memory than a laptop has.', present: false, sizeBytes: 0 },
+  { id: 'qwen2.5-7b-instruct', name: 'Qwen2.5 7B Instruct', bytes: 4683074240, licence: 'Apache 2.0', tests: 'passed-task-turns', note: 'The default. The smallest model that passed the app\'s chat tests when they were written.', present: true, sizeBytes: 4683074240 },
+  { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', bytes: 2740937888, licence: 'Apache 2.0', tests: 'untested', note: 'Newer than the default and less than half the size. Needs a current llama.cpp server.', present: true, sizeBytes: 2740937888 },
+  { id: 'qwen3-4b-instruct', name: 'Qwen3 4B Instruct (2507)', bytes: 2497281120, licence: 'Apache 2.0', tests: 'untested', note: 'Answers in one pass with no thinking step, so its turns are short.', present: false, sizeBytes: 0 },
+  { id: 'ministral-3-3b-instruct', name: 'Ministral 3 3B Instruct', bytes: 2146497824, licence: 'Apache 2.0', tests: 'untested', note: 'Built for tool calling. Its maker says to keep the tool list short and the temperature low.', present: false, sizeBytes: 0 },
+  { id: 'gemma-4-e2b-it', name: 'Gemma 4 E2B', bytes: 3106738272, licence: 'Gemma Terms of Use', tests: 'untested', note: 'Google\'s small model with function calling. Its licence adds use restrictions the Apache models do not have.', present: false, sizeBytes: 0 },
+  { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', bytes: 5680522464, licence: 'Apache 2.0', tests: 'untested', note: 'The most capable option here and the slowest. For a machine with more memory than a laptop has.', present: false, sizeBytes: 0 },
 ];
 
 const mockStatus = () => {
@@ -46,8 +60,8 @@ const mockLive = () => ({
   run: '2026-12-17-182600-run',
   dir: '/Users/you/.local/share/bigcommerce-manager/sessions/2026-12-17-182600-run',
   frame: '/mock-frame.jpg',
-  steps: MODEL_STEPS,
-  counts: { events: MODEL_STEPS.length, failed: 0 },
+  steps: mockLines(),
+  counts: { events: mockLines().length, failed: 0 },
 });
 
 const mockInvoke = async (name, args = {}) => {
@@ -63,13 +77,65 @@ const mockInvoke = async (name, args = {}) => {
     };
   }
   if (name === 'live_state') return mockLive();
+  if (name === 'mcp_tools') return [{ name: 'bc_type', title: 'Type into a field' }, { name: 'bc_query', title: 'Read a table' }, { name: 'bc_click', title: 'Click' }, { name: 'bc_page', title: 'Read the page' }];
+  if (name === 'turn_state') return JSON.parse(JSON.stringify(mock.turn || { running: false, thinking: false, calls: [], stopping: false }));
+  if (name === 'agent_cancel') { mock.turn = { ...mock.turn, stopping: true }; return null; }
+  if (name === 'mcp_call') {
+    const seq = 6 + mock.extra.length;
+    const target = mockLines().find((line) => line.seq === args.args.seq);
+    const undo = target?.undo ? { ...target.undo, before: target.undo.after, after: target.undo.before } : undefined;
+    const call = { seq, at: '2026-12-22T10:05:00Z', tool: 'revert', args: args.args, ok: true, reverts: args.args.seq, summary: `put back what action ${args.args.seq} changed`, url: target?.url, undo };
+    let head = args.args.seq;
+    for (let guard = 0; guard < 20; guard += 1) {
+      const newest = mockLines().filter((line) => line.tool === 'revert' && line.ok && line.reverts === head && line.seq > head).map((line) => line.seq).pop();
+      if (!newest) break;
+      head = newest;
+    }
+    if (!target?.undo) Object.assign(call, { ok: false, error: 'not_revertible: that action did not change a value that can be put back', summary: '' });
+    else if (head !== args.args.seq) Object.assign(call, { ok: false, error: 'not_the_newest: that action was already put back. Revert the newest one instead.', summary: '' });
+    mock.extra.push(call);
+    return { ok: call.ok, text: JSON.stringify({ error: call.error, summary: call.summary }) };
+  }
   if (name === 'artifacts') return { dir: mockLive().dir, reportHtml: '/run/report.html', reportMd: '/run/report.md', video: '/run/video.mp4' };
   if (name === 'model_status_command') return mockStatus();
   if (name === 'agent_message') {
+    mock.turn = { running: true, thinking: true, calls: [], stopping: false };
+    const done = new Promise((resolve) => {
+      let index = 0;
+      const next = () => {
+        if (mock.turn.stopping) {
+          mock.turn = { ...mock.turn, running: false, thinking: false };
+          resolve(CALLS.slice(0, index));
+          return;
+        }
+        if (index === CALLS.length) {
+          mock.turn = { ...mock.turn, running: false, thinking: false };
+          resolve(CALLS);
+          return;
+        }
+        mock.turn = { ...mock.turn, thinking: false, calls: [...mock.turn.calls, { ...CALLS[index], ok: true }] };
+        const call = CALLS[index];
+        mock.extra.push({
+          seq: 5 + mock.extra.filter((line) => line.tool !== 'revert').length + 1,
+          at: '2026-12-22T10:01:00Z',
+          tool: call.tool.replace(/^bc_/, ''),
+          args: call.args,
+          ok: true,
+          summary: call.summary,
+          url: STORE,
+          undo: call.tool === 'bc_type' ? { kind: 'text', name: 'Filter by Keyword', before: '', after: call.args.value } : call.tool === 'bc_goto' ? { kind: 'location', before: STORE, after: STORE } : undefined,
+        });
+        index += 1;
+        mock.turn = { ...mock.turn, thinking: index === CALLS.length ? false : true };
+        setTimeout(next, 900);
+      };
+      setTimeout(next, 900);
+    });
+    const steps = await done;
     return {
       reply: 'Filtered the products list to "terrarium": two products remain, Orbit Terrarium - Small and Orbit Terrarium - Large.',
-      summary: '3 actions, 0 failed',
-      steps: MODEL_STEPS,
+      summary: `${steps.length} actions, 0 failed`,
+      steps,
       live: mockLive(),
     };
   }
@@ -135,7 +201,7 @@ const mockInvoke = async (name, args = {}) => {
   if (name === 'update_check') {
     return { app: { current: '0.1.4', latest: '0.1.5', available: true, url: 'https://github.com/akshatsinghkaushik/bigcommerce-manager/releases/tag/v0.1.5', publishedAt: '2026-12-22T10:00:00Z', asset: { name: 'BigCommerce-Manager-0.1.5-universal-macos.app.zip', bytes: 8900000, inPlace: true } } };
   }
-  if (name === 'update_install') throw new Error('not in the mock');
+  if (name === 'update_install') return { ok: true };
   if (name === 'ops_history') return JSON.parse(JSON.stringify(mock.ops));
   if (name === 'open_path') return null;
   return {};
@@ -159,6 +225,13 @@ const button = (label, cls, onClick) => {
 
 const state = { busy: false, ops: new Map(), serverLog: [], model: null, run: null, store: null };
 
+const audit = new Audit({
+  invoke,
+  isBusy: () => state.busy,
+  changed: () => refresh(),
+  notify: (notice) => toast(notice),
+});
+
 const gb = (n) => {
   if (n >= 1e9) return `${(n / 1e9).toFixed(2)} GB`;
   if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
@@ -169,6 +242,7 @@ const day = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short'
 const timeOf = (seconds) => clock.format(new Date(seconds * 1000));
 
 const text = (value) => String(value ?? '');
+const TESTS = { passed: 'Passed the app chat tests', 'passed-task-turns': 'Passed the task turns, not putting an action back', failed: 'Failed a chat test' };
 
 // ---------------------------------------------------------------- toasts
 
@@ -193,18 +267,7 @@ function report(error, what) {
 // ---------------------------------------------------------------- actions
 
 function renderSteps(steps) {
-  const list = $('steps');
-  list.replaceChildren();
-  for (const step of steps.slice(-80).reverse()) {
-    const li = el('li', step.ok === false ? 'bad' : '');
-    li.append(el('span', 'tool', step.tool || step.action));
-    const what = step.summary || step.args?.text || step.args?.path || step.args?.selector || step.label || '';
-    li.append(el('span', 'what', text(what)));
-    list.append(li);
-  }
-  const failed = steps.filter((s) => s.ok === false).length;
-  $('counts').textContent = steps.length ? `${steps.length}${failed ? ` (${failed} failed)` : ''}` : '';
-  $('steps-empty').hidden = steps.length > 0;
+  audit.renderSteps(steps);
 }
 
 function renderArtifacts(artifacts) {
@@ -252,28 +315,56 @@ async function refresh() {
 
 async function send(event) {
   event.preventDefault();
-  if (state.busy) return;
+  if (state.busy) {
+    stopTurn();
+    return;
+  }
   const input = $('input');
   const typed = input.value.trim();
   if (!typed) return;
   input.value = '';
   say('user', typed);
-  const body = say('agent', 'Working...');
   state.busy = true;
-  $('send').disabled = true;
+  setSendButton(false);
+  const block = audit.beginTurn();
+  audit.turn = block;
   try {
     const result = await invoke('agent_message', { text: typed });
-    body.textContent = result.reply || '(no reply)';
-    body.parentElement.classList.toggle('error', false);
+    await audit.endTurn(block, result);
+    const body = say('agent', result.reply || '(no reply)');
     $('chat-summary').textContent = result.summary || '';
     renderLive(result.live);
   } catch (error) {
-    body.textContent = `That failed: ${text(error).replace('start it from the model panel', 'load it from Settings')}`;
-    body.parentElement.classList.add('error');
+    audit.failTurn(block, text(error));
+    say('agent', `That failed: ${text(error).replace('start it from the model panel', 'load it from Settings')}`, 'error');
   } finally {
     state.busy = false;
-    $('send').disabled = false;
+    setSendButton(false);
     input.focus();
+  }
+}
+
+function setSendButton(stopping) {
+  const send = $('send');
+  send.classList.toggle('stop', state.busy);
+  send.classList.toggle('primary', !state.busy);
+  send.textContent = state.busy ? 'Stop' : 'Send';
+  send.setAttribute('aria-label', state.busy ? 'Stop the agent after its current action' : 'Send');
+  if (state.busy && stopping) {
+    send.disabled = true;
+    send.textContent = 'Stopping...';
+  } else {
+    send.disabled = false;
+  }
+}
+
+async function stopTurn() {
+  setSendButton(true);
+  try {
+    await invoke('agent_cancel');
+  } catch (error) {
+    report(error, 'Stopping the agent');
+    setSendButton(false);
   }
 }
 
@@ -535,7 +626,7 @@ function renderModelPanel(status) {
     const tags = el('div', 'choice-tags');
     tags.append(el('span', 'tag', gb(choice.bytes)));
     tags.append(el('span', 'tag', choice.licence));
-    tags.append(el('span', `tag ${choice.tested ? 'ok' : 'accent'}`, choice.tested ? 'Passed the app chat tests' : 'Not yet tested in this app'));
+    tags.append(el('span', `tag ${choice.tests === 'passed' ? 'ok' : 'accent'}`, TESTS[choice.tests] || 'Not yet tested in this app'));
     main.append(tags);
     row.append(main);
 
@@ -807,6 +898,12 @@ async function boot() {
   } catch (error) {
     say('agent', `Could not start the manager: ${text(error)}`, 'error');
   }
+  try {
+    audit.setTitles(await invoke('mcp_tools'));
+  } catch (error) {
+    console.error(error);
+  }
+  await refresh();
   await pollOps();
   await refreshModel();
 }
@@ -814,6 +911,7 @@ async function boot() {
 let tick = 0;
 function poll() {
   pollOps();
+  if (state.busy) audit.liveTurn();
   if (tick % 3 === 0) refresh();
   if (tick % 8 === 0) refreshModel();
   if ($('settings').open && !$('spanel-model').hidden) {

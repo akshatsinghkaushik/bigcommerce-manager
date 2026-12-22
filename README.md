@@ -26,15 +26,16 @@ On first run, open Settings (top of the chat pane) and do three things:
 
 1. **Store.** Save your store address, then choose Open sign-in window. Sign in
    to the control panel in the window that opens and choose Check sign-in.
-2. **Model.** Pick the model the chat runs on. The app downloads it. Only
-   Qwen2.5 7B Instruct has passed the app's chat tests. The other five in the list
-   are smaller or newer, and each row says it has not been tested here.
+2. **Model.** Pick the model the chat runs on. The app downloads it. The default
+   is Qwen2.5 7B Instruct. Each model's row says how it did in the app's chat
+   tests. Qwen3.5 4B, Ministral 3 3B and Qwen3.5 9B passed all four turns.
 3. **Dependencies.** The app checks for Chrome, ffmpeg and the llama.cpp server
    and installs what it can. Chrome is the one you install yourself.
 
 The window has three parts:
 
-- **Actions** lists every call the agent made, with failures marked.
+- **Actions** lists every call the agent made, with failures marked. Each entry
+  opens to show its arguments and result, and says whether it can be put back.
 - **Operations** lists what the app did on its own: downloads, installs, model
   starts and updates, each with its progress and log.
 - **Chat** is where you ask for something. The agent shows each action it takes,
@@ -43,6 +44,41 @@ The window has three parts:
 Settings also has **Updates**. On macOS it downloads the newest release, swaps
 the app where it is and restarts it, so nothing is installed a second time. On
 Windows and Linux it opens the release page.
+
+### What the agent is doing, and stopping it
+
+When you send a message, the chat shows each action as the agent takes it: a
+line for each call, marked done or failed, with the time it took. A line that
+says the agent is waiting means the model is choosing its next step. The time
+since the message appears under the list.
+
+While a turn runs, the Send button becomes Stop. It stops the agent after the
+action it is on now, and the actions that ran stay in the Actions tab.
+
+### Putting an action back
+
+Not every action can be put back. These can:
+
+- text typed into a field;
+- a checkbox or radio that was set, or a group of them;
+- a select choice;
+- a move to another page.
+
+Open the action under Actions and choose Revert. A revert is an action of its
+own, so it can be reverted in turn, which applies the original again. Each
+action shows whether it is in place or put back, and lists every put back and
+re-application with its time.
+
+A click, a key press or a file upload cannot be put back, because it may have
+saved, sent or deleted something. Reading a page changed nothing, so there is
+nothing to put back. The action's entry says which case applies.
+
+A revert changes what is on the page. It does not undo a change that was
+already saved. If the action was on another page, the app asks before it
+reopens that page, because anything typed on the current page that was not
+saved is lost when it does.
+
+An agent connected to the server can do the same with `bc_revert`.
 
 The app runs the chat on your machine. No request leaves it, and no API key is
 needed.
@@ -146,6 +182,7 @@ sit under the live view once a run has finished.
 | `bc_nav` | the control panel map: sections, routes, what is on each page |
 | `bc_access` | what a staff role can reach and change |
 | `bc_config` | show or set the store |
+| `bc_revert` | put back what an earlier action of this run replaced |
 
 The control panel renders every section inside a same-origin iframe, which no
 selector engine reaches from the top document. The server walks the whole frame
@@ -167,6 +204,8 @@ over the DevTools protocol.
 | `video.mp4` is missing | ffmpeg not found | Settings, Dependencies, install ffmpeg. Or run `bigcommerce-manager setup` |
 | The update says it could not write to the folder | the app sits where your user cannot write | move the app to Applications and check again |
 | The model server cannot be installed on an Intel Mac | llama.cpp publishes no Intel Mac build | install llama.cpp yourself. The app uses a `llama-server` on `PATH` |
+| `not_revertible` from `bc_revert` | the action changed nothing that can be put back | undo it on the page |
+| `not_the_newest` from `bc_revert` | the action was already put back, or applied again | revert the action it names |
 | `stale_ref` from `bc_click` | the page changed since the last read | call `bc_page` again, then act |
 | `not_found` for a visible element | the element is inside a cross-origin frame | out of scope. See Limits |
 
@@ -242,7 +281,8 @@ account.
 - The map covers the side navigation, not links that only exist inside a page.
 - App updates come over HTTPS from this repository's releases. The app is not
   signed, so an update is not checked against a signature.
-- Only one model, Qwen2.5 7B Instruct, has been run through the app's chat tests.
+- Each model has been run through the app's chat tests once. The results are in
+  [docs/app.md](docs/app.md).
 
 ## Development
 
@@ -263,6 +303,9 @@ cd .. && node --test tests/ui.test.mjs  # the window in a browser, on fixed data
 cd .. && python3 scripts/check-docs.py  # the docs still agree with the code
 ```
 
+In the repository root, with `BC_E2E=1`: `cargo test --release --test revert_live`
+puts actions back on the store.
+
 The window test builds nothing. Run `npx vite build` in `app` first if you
 changed the window's files.
 
@@ -274,6 +317,10 @@ every test drives the same Chrome.
 cd app/src-tauri
 BC_E2E=1 cargo test --release --test features   -- --test-threads=1  # every tool
 BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1  # model turns
+```
+
+```bash
+cargo test --release --test revert_live -- --test-threads=1  # puts actions back on the store
 ```
 
 Run `scripts/install-hooks.sh` once after cloning. It turns on the commit hook

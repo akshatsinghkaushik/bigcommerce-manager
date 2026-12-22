@@ -13,6 +13,11 @@ The chat agent is `app/src-tauri/src/agent.rs`: model, tools, model again, until
 it answers or uses its 12 steps. Every step is visible in the left pane and
 replayed by the tests.
 
+While a turn runs, the chat lists each action as it starts and ends, and the
+Stop button ends the turn after the action in flight. The list stays under the
+message afterwards. Each action keeps its number in the run, so a wrong value
+can be put back from its entry with Revert instead of a new turn.
+
 ## Get the step list first
 
 The failure is almost always visible in the sequence of tool calls, not in the

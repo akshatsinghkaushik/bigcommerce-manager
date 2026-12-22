@@ -35,3 +35,4 @@ without reading this.
 | [0002](0002-refs-are-pinned.md) | A ref is valid only on the page it was scanned from | accepted |
 | [0003](0003-macos-universal-and-windows-smoke.md) | macOS ships universal, built locally; Windows releases are smoke-run in CI | accepted |
 | [0004](0004-macos-updates-in-place.md) | macOS updates replace the app in place | accepted |
+| [0005](0005-what-can-be-put-back.md) | Values and page moves can be put back. A click cannot | accepted |

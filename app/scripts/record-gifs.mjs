@@ -1,68 +1,174 @@
 #!/usr/bin/env node
 /**
- * Record the app's UI as GIFs, from the built app in mock mode.
+ * Record the app's window as GIFs, from the built app in mock mode.
  *
- *   node scripts/record-app-gifs.mjs
+ *   node scripts/record-gifs.mjs <scene> [--keep]
+ *   node scripts/record-gifs.mjs all
  *
- * Needs the preview server (`cd app && npx vite preview --port 4183`) and
- * ffmpeg. Frames come from Playwright screenshots, so the GIFs show the real
- * markup and the real styles, not a mock-up.
+ * Needs `npx vite build` to have been run and ffmpeg. Frames come from
+ * Playwright screenshots of the real markup and the real styles, so a GIF
+ * shows what ships. Each scene is named after the changelog entry it belongs
+ * to and lands in docs/media/changelog/. The tour lands in docs/media/app/.
  */
 import { chromium } from 'playwright';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
-const BASE = process.env.APP_URL || 'http://localhost:4183/?mock=1';
-const OUT = '../docs/media/app';
-const FRAMES = '/tmp/app-gif-frames';
+const PORT = '4183';
+const BASE = `http://127.0.0.1:${PORT}/?mock=1`;
 const W = 1280;
 const H = 840;
+const FRAMES = '/tmp/app-gif-frames';
+const CHANGELOG_OUT = '../docs/media/changelog';
 
-rmSync(FRAMES, { recursive: true, force: true });
-mkdirSync(FRAMES, { recursive: true });
-mkdirSync(OUT, { recursive: true });
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-const browser = await chromium.launch({ channel: 'chrome' });
-const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 2 });
-await page.goto(BASE, { waitUntil: 'networkidle' });
-await page.waitForTimeout(800);
-
-let frame = 0;
-const snap = async () => {
-  frame += 1;
-  await page.screenshot({ path: join(FRAMES, `${String(frame).padStart(4, '0')}.png`) });
+const SCENES = {
+  async 'store-setup'(page, shot) {
+    await page.goto(`${BASE}&nostore=1`, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => !document.querySelector('#model-notice').hidden);
+    await shot();
+    await page.click('#model-notice button');
+    await page.waitForTimeout(500);
+    await shot();
+    await page.fill('#store-input', 'store-example.mybigcommerce.com');
+    await shot();
+    await page.click('#store-save');
+    await page.waitForFunction(() => document.querySelector('#store-line').textContent.startsWith('Saved'));
+    await shot();
+  },
+  async 'agent-trail'(page, shot) {
+    await page.fill('#input', 'Go to products, filter to terrarium and tell me which products remain.');
+    await page.click('#send');
+    for (let frame = 0; frame < 9; frame += 1) {
+      await wait(500);
+      await shot();
+    }
+  },
+  async 'put-an-action-back'(page, shot) {
+    await page.click('#steps .step[data-seq="2"] .step-more');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.click('#steps .step[data-seq="2"] button[aria-label="Revert action #2"]');
+    await page.waitForFunction(() => document.querySelector('#steps .step[data-seq="2"] .revert button')?.textContent === 'Apply again');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.click('#steps .step[data-seq="2"] button[aria-label="Apply again action #2"]');
+    await page.waitForFunction(() => document.querySelector('#steps .step[data-seq="2"] .step-main .tag')?.textContent === 'Applied again');
+    await page.waitForTimeout(400);
+    await shot();
+  },
+  async settings(page, shot) {
+    await page.click('#settings-btn');
+    await page.waitForTimeout(500);
+    await shot();
+    await page.click('#stab-updates');
+    await page.click('#check-updates');
+    await page.waitForFunction(() => document.querySelector('#update-facts').textContent.includes('0.1.5'));
+    await shot();
+    await page.click('#stab-deps');
+    await page.waitForTimeout(300);
+    await shot();
+  },
+  async operations(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-model');
+    await page.click('button[aria-label="Download Qwen3.5 9B"]');
+    await page.keyboard.press('Escape');
+    await page.click('#tab-ops');
+    await page.waitForTimeout(1800);
+    await shot();
+    await page.waitForTimeout(2400);
+    await shot();
+  },
+  async models(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-model');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.click('[id="model-qwen3.5-4b"]');
+    await page.waitForFunction(() => document.querySelector('#model-chip').textContent.includes('Qwen3.5 4B'));
+    await shot();
+    await page.click('[id="model-qwen2.5-7b-instruct"]');
+  },
+  async update(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-updates');
+    await page.click('#check-updates');
+    await page.waitForFunction(() => document.querySelector('#update-facts').textContent.includes('0.1.5'));
+    await shot();
+    await page.click('#install-update');
+    await page.waitForFunction(() => document.querySelector('#update-line').textContent.startsWith('Downloading'));
+    await shot();
+  },
+  async dependencies(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-deps');
+    await page.waitForTimeout(300);
+    await shot();
+    await page.click('#deps li.missing button');
+    await page.waitForFunction(() => document.querySelector('.toast.error') !== null, null, { timeout: 8000 });
+    await page.waitForTimeout(300);
+    await shot();
+  },
+  async tour(page, shot) {
+    await shot();
+    await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');
+    await page.click('#send');
+    await page.waitForTimeout(2600);
+    await shot();
+    await page.click('#settings-btn');
+    await page.click('#stab-model');
+    await page.waitForTimeout(500);
+    await shot();
+    await page.keyboard.press('Escape');
+    await page.click('#tab-ops');
+    await page.waitForTimeout(400);
+    await shot();
+  },
 };
 
-await snap();
-await page.waitForTimeout(600);
+async function main() {
+  const wanted = process.argv[2] || 'all';
+  const names = wanted === 'all' ? ['tour', ...Object.keys(SCENES).filter((name) => name !== 'tour')] : [wanted];
+  for (const name of names) {
+    if (!SCENES[name]) {
+      console.error(`unknown scene ${name}. Scenes: ${Object.keys(SCENES).join(', ')}`);
+      process.exit(2);
+    }
+  }
+  const server = spawn('npx', ['vite', 'preview', '--port', PORT, '--strictPort'], { stdio: 'ignore' });
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const browser = await chromium.launch({ channel: 'chrome' });
+  try {
+    for (const name of names) {
+      rmSync(FRAMES, { recursive: true, force: true });
+      mkdirSync(FRAMES, { recursive: true });
+      const page = await browser.newPage({ viewport: { width: W, height: H }, deviceScaleFactor: 1 });
+      let count = 0;
+      const shot = async () => page.screenshot({ path: join(FRAMES, `frame-${String(++count).padStart(3, '0')}.png`) });
+      await page.goto(BASE, { waitUntil: 'networkidle' });
+      await page.waitForFunction(() => document.querySelector('#store').textContent !== '' && document.querySelectorAll('#steps .step').length > 0);
+      await SCENES[name](page, shot);
+      const target = name === 'tour' ? '../docs/media/app/app-tour.gif' : `${CHANGELOG_OUT}/${name}.gif`;
+      mkdirSync(CHANGELOG_OUT, { recursive: true });
+      execFileSync('ffmpeg', [
+        '-y', '-v', 'error',
+        '-framerate', '1',
+        '-i', join(FRAMES, 'frame-%03d.png'),
+        '-vf', `fps=${name === 'tour' || name === 'agent-trail' ? 4 : 2},scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=bayer:bayer_scale=3`,
+        '-loop', '0',
+        target,
+      ]);
+      console.log(`${name}: ${count} frames -> ${target}`);
+      await page.close();
+    }
+  } finally {
+    await browser.close();
+    server.kill();
+    rmSync(FRAMES, { recursive: true, force: true });
+  }
+}
 
-await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');
-await snap();
-await page.click('#send');
-await page.waitForTimeout(400);
-await snap();
-await page.waitForTimeout(1200);
-await snap();
-
-await page.click('#settings-btn');
-await page.waitForTimeout(500);
-await snap();
-await page.click('button[aria-label="Download Qwen3.5 9B"]');
-await page.waitForTimeout(1500);
-await snap();
-await page.keyboard.press('Escape');
-await page.click('#tab-ops');
-await page.waitForTimeout(3500);
-await snap();
-await browser.close();
-
-execFileSync('ffmpeg', [
-  '-y', '-v', 'error',
-  '-framerate', '1',
-  '-i', join(FRAMES, '%04d.png'),
-  '-vf', 'fps=8,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=bayer:bayer_scale=3',
-  '-loop', '0',
-  join(OUT, 'app-tour.gif'),
-]);
-console.log(`frames: ${frame} -> ${OUT}/app-tour.gif`);
+await main();

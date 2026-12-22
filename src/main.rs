@@ -77,6 +77,7 @@ fn usage() {
          find <text>\n  \
          shot [label]              screenshot into the run\n  \
          session [status|start|stop|log|list]\n  \
+         revert <seq>              put back an earlier action of this run\n  \
          nav [query]               control panel map\n  \
          access [role]             role access matrix\n  \
          crawl                     rebuild knowledge/navmap.json from the side navigation\n  \
@@ -241,6 +242,12 @@ fn cli(cmd: &str, rest: &[String]) -> Result<i32> {
         "find" => ops.find(&positional.join(" "))?,
         "shot" => ops.screenshot(positional.first().map(String::as_str).unwrap_or("shot"))?,
         "session" => ops.control(positional.first().map(String::as_str).unwrap_or("status"), None)?,
+        "revert" => ops.revert(
+            positional
+                .first()
+                .and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(|| error::AppError::new("bad_request", "usage: bigcommerce-manager revert <action number>".to_string()))?,
+        )?,
         "nav" => ops.nav(flag("query").or_else(|| positional.first().map(String::as_str)))?,
         "access" => ops.access(positional.first().map(String::as_str)),
         "crawl" => crawl(&mut ops, positional.first().map(String::as_str))?,

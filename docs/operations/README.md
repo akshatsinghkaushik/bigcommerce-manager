@@ -113,6 +113,85 @@ bc_session { "action": "stop" }
 
 Returns the run folder, `report.html`, `report.md` and `video.mp4`.
 
+## Set checkboxes, one or many
+
+> "Tick 'Visible' and 'Featured' on the filter panel."
+
+```text
+bc_page        { "mode": "elements" }
+bc_check       { "text": "Visible", "checked": true }
+bc_check_many  { "on": ["Featured", "On sale"], "off": [] }
+bc_page        { "mode": "elements" }
+```
+
+`checked` is `true` or `false`. Leave it out to switch the box to its other
+state. `bc_check_many` sets every label in `on` and clears every label in `off`
+in one pass, and reports the labels it could not find. Each of these actions
+records the state it replaced, so either can be put back.
+
+## Turn the page of a list
+
+> "Show me the second page of orders."
+
+```text
+bc_goto      { "path": "/manage/orders" }
+bc_query     { "selector": "table tbody tr", "limit": 20 }
+bc_next_page { "direction": "next" }
+bc_query     { "selector": "table tbody tr", "limit": 20 }
+```
+
+`direction` is `next` or `prev`. Turning a page only moves the view. Nothing
+on the store changes and there is nothing to put back.
+
+## Click a point when a dialog has no element
+
+> "Dismiss the cookie notice."
+
+A dialog in a closed shadow root is invisible to the page listing, so there is
+no ref for it. Read its button's position from a screenshot and click the point.
+
+```text
+bc_screenshot  { "label": "dialog" }
+bc_click_at    { "x": 912, "y": 388 }
+```
+
+The point is in page pixels, taken from the screenshot's size. A click cannot be
+put back, because the click may have saved, sent or deleted something.
+
+## Put an action back
+
+> "Undo the filter you typed a moment ago."
+
+```text
+bc_session  { "action": "log" }
+bc_revert  { "seq": 4 }
+bc_page    { "mode": "elements" }
+```
+
+`seq` is the action's number in the run's log. `bc_revert` puts back what that
+action replaced: text it typed, a checkbox it set, a select choice it made, a
+group of checkboxes, or the page the run was on before a navigation.
+
+A put back is an action of its own, with its own number, so it can be put back
+in turn. That applies the original action again. Only the newest action in that
+line can be acted on. An older one answers `not_the_newest` and names the action
+to use instead.
+
+Three refusals to expect:
+
+| Answer | Meaning | Next step |
+| --- | --- | --- |
+| `not_revertible` | the action changed nothing that can be put back: a read, a click, a key press | undo it on the page |
+| `not_the_newest` | the action was already put back, or applied again, by a later action | call `bc_revert` on the number it names |
+| `action N is not in this run` | the number belongs to an earlier run | read the run's log again |
+
+A put back changes what is on the page. It does not undo a change that was
+already saved. When the action happened on another page, putting it back
+reopens that page, and anything typed on the current page that was not saved is
+lost. The result says so when it happens.
+
+![put a typed filter back](../media/changelog/put-back-a-filter.gif)
+
 ## Rules that apply to every recipe
 
 - Confirm with a human before a step that publishes, deletes, charges or emails.

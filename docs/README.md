@@ -10,11 +10,11 @@
 | [audit-and-reports.md](audit-and-reports.md) | the audit line, both reports, the network map, the video |
 | [maintaining.md](maintaining.md) | refreshing the map, the inventory and the changelog |
 | [media/](media/README.md) | sample GIFs of real operations, generated from run videos |
-| [app.md](app.md) | the desktop app: panes, chat agent, model management, tests |
+| [app.md](app.md) | the desktop app: panes, the chat agent and its action trail, putting actions back, models, settings, updates, tests |
 | [../AGENTS.md](../AGENTS.md) | instructions for an agent working in this repository |
-| [agents/skills/](agents/skills/) | repo skills: permission matrix, driving the panel, debugging a chat turn, keeping docs current |
+| [agents/skills/](agents/skills/) | repo skills: permission matrix, driving the panel, debugging a chat turn, keeping docs current, changelog entries and their GIFs |
 | [decisions/](decisions/README.md) | why choices were made, one record each |
-| [../CHANGELOG.md](../CHANGELOG.md) | what changed, per release |
+| [../CHANGELOG.md](../CHANGELOG.md) | what changed, one entry per change, each with a GIF from [media/changelog/](media/changelog/) |
 
 The features inventory is generated, not hand written. Everything else here is
 prose that a person maintains.

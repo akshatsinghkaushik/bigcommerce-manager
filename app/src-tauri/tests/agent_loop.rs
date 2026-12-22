@@ -24,7 +24,7 @@ async fn the_model_uses_the_tools() {
     }
     let manager = mcp::Manager::new(manager_binary());
     let mut history = Vec::new();
-    let (reply, steps) = agent::run_turn(&manager, &mut history, "Where am I? Use bc_status and tell me the store and section.")
+    let (reply, steps) = agent::run_turn(&manager, &mut history, "Where am I? Use bc_status and tell me the store and section.", &agent::Turn::default(), &std::sync::atomic::AtomicBool::new(false))
         .await
         .expect("the turn should complete");
     assert!(!steps.is_empty(), "the model should have called at least one tool");
@@ -60,6 +60,8 @@ async fn the_model_completes_a_multi_step_action() {
         // that filter is already true of the unfiltered list and the model can
         // answer by reading alone. Terrarium appears on only two products.
         "Go to the products list, set the keyword filter to terrarium, apply it, and tell me which products remain. Do not change any product.",
+        &agent::Turn::default(),
+        &std::sync::atomic::AtomicBool::new(false),
     )
     .await
     .expect("the turn should complete");
@@ -121,6 +123,8 @@ async fn the_model_reads_another_section() {
         &manager,
         &mut history,
         "Open the customers list and tell me what the page is called.",
+        &agent::Turn::default(),
+        &std::sync::atomic::AtomicBool::new(false),
     )
     .await
     .expect("the turn should complete");
@@ -135,6 +139,36 @@ async fn the_model_reads_another_section() {
         reply.to_lowercase().contains("customer"),
         "the answer should name the page: {reply}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_model_finds_an_earlier_action_and_puts_it_back() {
+    if !enabled() {
+        return;
+    }
+    let manager = mcp::Manager::new(manager_binary());
+    let mut setup = mcp::Mcp::start(&manager_binary()).expect("the manager should start");
+    setup.call("bc_goto", serde_json::json!({ "path": "/manage/products" })).expect("setup should reach the products list");
+    setup
+        .call("bc_type", serde_json::json!({ "text": "Filter by Keyword", "value": "zz-put-back-probe" }))
+        .expect("setup should type the filter");
+    drop(setup);
+    let mut history = Vec::new();
+    let (reply, steps) = agent::run_turn(
+        &manager,
+        &mut history,
+        "An earlier action of this run typed \"zz-put-back-probe\" into the keyword filter. Find that action in bc_session log and put it back with bc_revert, then read the page and say whether the filter is empty now.",
+        &agent::Turn::default(),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .await
+    .expect("the turn should complete");
+    let tools: Vec<&str> = steps.iter().map(|s| s.tool.as_str()).collect();
+    eprintln!("steps: {tools:?}");
+    eprintln!("reply: {reply}");
+    let put_back = steps.iter().find(|s| s.tool == "bc_revert").expect("the model should have called bc_revert");
+    assert!(put_back.ok, "bc_revert failed: {}", put_back.summary);
+    assert!(!reply.to_lowercase().contains("not empty"), "the answer contradicts the page: {reply}");
 }
 
 #[test]

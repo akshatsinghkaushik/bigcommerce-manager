@@ -6,6 +6,9 @@
 //! failures, because the point of the app is to show what the agent did and what
 //! went wrong.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
 use serde_json::{json, Value};
 
 use super::llama::SERVER_PORT;
@@ -36,7 +39,9 @@ but have not read the result, read it first; never answer with a question back t
 finish, report the row count and names from \
 your last bc_query result and nothing else; do not describe rows you did not see. If you ran out \
 of steps before doing the work, say that instead of reporting a result. Confirm with the user \
-before publishing, deleting, charging or emailing.";
+before publishing, deleting, charging or emailing. To undo text you typed, a checkbox you set or a choice you made earlier \
+in this run, call bc_revert with that action's seq from bc_session log. It puts the old value back on the \
+page. It does not undo a change that was saved.";
 
 /// MCP tools are already JSON Schema; the OpenAI shape needs them wrapped.
 fn tool_specs(tools: &[Value]) -> Value {
@@ -64,19 +69,91 @@ pub struct Step {
     pub summary: String,
 }
 
+/// One call the agent made while a turn runs. `ok` is empty while it runs.
+#[derive(Clone)]
+pub struct Call {
+    pub tool: String,
+    pub args: Value,
+    pub ok: Option<bool>,
+    pub summary: String,
+    pub ms: u64,
+}
+
+/// What the window can see of a turn while it runs. The window reads it
+/// between calls, so it can show each action as it starts and ends.
+#[derive(Default)]
+pub struct Turn {
+    pub running: AtomicBool,
+    pub thinking: AtomicBool,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl Turn {
+    fn calls(&self) -> std::sync::MutexGuard<'_, Vec<Call>> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn reset(&self) {
+        self.calls().clear();
+        self.thinking.store(false, Ordering::SeqCst);
+    }
+
+    pub fn opened(&self, tool: &str, args: &Value) -> usize {
+        let mut calls = self.calls();
+        calls.push(Call { tool: tool.to_string(), args: args.clone(), ok: None, summary: String::new(), ms: 0 });
+        calls.len() - 1
+    }
+
+    pub fn closed(&self, index: usize, ok: bool, summary: &str, ms: u64) {
+        let mut calls = self.calls();
+        if let Some(call) = calls.get_mut(index) {
+            call.ok = Some(ok);
+            call.summary = summary.chars().take(400).collect();
+            call.ms = ms;
+        }
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let calls: Vec<Value> = self
+            .calls()
+            .iter()
+            .map(|c| json!({ "tool": c.tool, "args": c.args, "ok": c.ok, "summary": c.summary, "ms": c.ms }))
+            .collect();
+        json!({
+            "running": self.running.load(Ordering::SeqCst),
+            "thinking": self.thinking.load(Ordering::SeqCst),
+            "calls": calls,
+        })
+    }
+}
+
+struct Running<'a>(&'a AtomicBool);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Should this call be refused as a repeat of one that already failed? Never
 /// the page read: it is the recovery the refusal asks for.
 fn repeats_failure(failed: &[String], name: &str, key: &str) -> bool {
     name != "bc_page" && failed.contains(&key.to_string())
 }
 
-/// One user turn: model, tools, model again, until it answers.
+/// One user turn: model, tools, model again, until it answers, is stopped, or
+/// runs out of steps. Whatever ran before a stop is in the manager's audit log.
 pub async fn run_turn(
     manager: &Manager,
     history: &mut Vec<Value>,
     user_text: &str,
+    turn: &Turn,
+    stop: &AtomicBool,
 ) -> Result<(String, Vec<Step>), String> {
     let tools = manager.with(|m| m.tools())??;
+    turn.reset();
+    turn.running.store(true, Ordering::SeqCst);
+    let _running = Running(&turn.running);
     history.push(json!({ "role": "user", "content": user_text }));
     let mut steps = Vec::new();
     // A small model will happily repeat a call that just failed; the same
@@ -84,6 +161,10 @@ pub async fn run_turn(
     let mut failed: Vec<String> = Vec::new();
 
     for _ in 0..MAX_STEPS {
+        if stop.load(Ordering::SeqCst) {
+            return Ok((stopped(&steps), steps));
+        }
+        turn.thinking.store(true, Ordering::SeqCst);
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
         messages.extend(history.iter().cloned());
         let body = json!({
@@ -103,6 +184,7 @@ pub async fn run_turn(
             .await
             .map_err(|e| e.to_string())?;
 
+        turn.thinking.store(false, Ordering::SeqCst);
         let message = reply
             .pointer("/choices/0/message")
             .cloned()
@@ -116,6 +198,9 @@ pub async fn run_turn(
         }
 
         for call in calls {
+            if stop.load(Ordering::SeqCst) {
+                return Ok((stopped(&steps), steps));
+            }
             let name = call.pointer("/function/name").and_then(Value::as_str).unwrap_or("").to_string();
             let args: Value = call
                 .pointer("/function/arguments")
@@ -123,6 +208,8 @@ pub async fn run_turn(
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(json!({}));
             let key = format!("{name}:{}", args);
+            let index = turn.opened(&name, &args);
+            let started = std::time::Instant::now();
             let (text, ok) = if repeats_failure(&failed, &name, &key) {
                 (
                     "blocked: this exact call failed before and would fail again. Call bc_page to see the current page, then act on a fresh ref.".to_string(),
@@ -149,6 +236,7 @@ pub async fn run_turn(
                     "{text}\nHint: pass text with the field's visible label from bc_page (for example \"Filter by Keyword\") instead of a ref."
                 );
             }
+            turn.closed(index, ok, &text, started.elapsed().as_millis() as u64);
             steps.push(Step {
                 tool: name.clone(),
                 args: args.clone(),
@@ -179,6 +267,14 @@ pub fn describe(steps: &[Step]) -> String {
         steps.len(),
         if steps.len() == 1 { "" } else { "s" },
         failed
+    )
+}
+
+fn stopped(steps: &[Step]) -> String {
+    format!(
+        "Stopped before finishing. {} action{} ran before that, and each one is in the audit trail.",
+        steps.len(),
+        if steps.len() == 1 { "" } else { "s" }
     )
 }
 

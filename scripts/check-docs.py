@@ -56,7 +56,7 @@ def broken_links() -> list[str]:
     for path in PROSE:
         text = re.sub(r"```.*?```", "", path.read_text(), flags=re.S)
         for target in re.findall(r"\]\(([^)\s]+)\)", text):
-            if target.startswith(("http://", "https://", "mailto:", "#")):
+            if target.startswith(("http://", "https://", "mailto:", "#")) or "<" in target:
                 continue
             resolved = path.parent / target.split("#")[0]
             if not resolved.exists():

@@ -143,3 +143,60 @@ test('with no store the chat says so and leads to the store settings', async () 
   assert.equal(await page.locator('#login-open').isDisabled(), true);
   assert.equal(await page.locator('#login-line').textContent(), 'Save a store address first. The sign-in window opens at that store.');
 });
+
+async function openActions() {
+  await open();
+  await page.waitForFunction(() => document.querySelectorAll('#steps .step').length >= 5);
+}
+
+test('a chat turn lists each action while it runs and can be stopped', async () => {
+  await open();
+  await page.fill('#input', 'Filter the products list to terrarium.');
+  await page.click('#send');
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Stop');
+  await page.waitForFunction(() => document.querySelector('.turn .turn-list').children.length > 0);
+  assert.equal(await page.locator('#send').getAttribute('aria-label'), 'Stop the agent after its current action');
+  await page.click('#send');
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send' && !document.querySelector('#send').disabled, null, { timeout: 15000 });
+  assert.match(await page.locator('.turn-foot').textContent(), /^\d+s, \d+ actions?$/);
+});
+
+test('a finished turn shows its recorded actions with their numbers and the time taken', async () => {
+  await open();
+  await page.fill('#input', 'Filter the products list to terrarium.');
+  await page.click('#send');
+  await page.waitForFunction(() => /\d+s, \d+ actions?/.test(document.querySelector('.turn-foot').textContent), null, { timeout: 15000 });
+  assert.match(await page.locator('.turn .step[data-seq="7"] .step-title').textContent(), /Type into a field: typed into "Filter by Keyword"/);
+  assert.equal(await page.locator('.turn .step[data-seq]').count(), 3);
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send');
+});
+
+test('each recorded action says whether it can be put back', async () => {
+  await openActions();
+  await page.click('#steps .step[data-seq="2"] .step-more');
+  assert.equal(await page.locator('#steps .step[data-seq="2"] button[aria-label="Revert action #2"]').count(), 1);
+  for (const seq of [3, 4, 5]) await page.click(`#steps .step[data-seq="${seq}"] .step-more`);
+  assert.match(await page.locator('#steps .step[data-seq="3"] .step-body').textContent(), /Read only/);
+  assert.match(await page.locator('#steps .step[data-seq="4"] .step-body').textContent(), /Cannot be put back/);
+  assert.match(await page.locator('#steps .step[data-seq="5"] .step-body').textContent(), /nothing to undo/);
+  assert.equal(await page.locator('#steps .step[data-seq="3"] button, #steps .step[data-seq="4"] button, #steps .step[data-seq="5"] button').filter({ hasText: /Revert|Apply/ }).count(), 0);
+});
+
+test('putting an action back records it, and putting that back applies it again', async () => {
+  await openActions();
+  await page.click('#steps .step[data-seq="2"] .step-more');
+  await page.click('#steps .step[data-seq="2"] button[aria-label="Revert action #2"]');
+  await page.waitForFunction(() => document.querySelector('#steps .step[data-seq="2"] button[aria-label="Apply again action #2"]') !== null);
+  assert.match(await page.locator('.toast .what').first().textContent(), /Put back/);
+  assert.equal(await page.locator('#steps .step[data-seq="6"]').count(), 0);
+  const timeline = await page.locator('#steps .step[data-seq="2"] .timeline').textContent();
+  assert.match(timeline, /Action #2: typed into "Filter by Keyword"/);
+  assert.match(timeline, /Reverted: put back what action 2 changed/);
+  assert.match(await page.locator('#steps .step[data-seq="2"] .revert').textContent(), /Currently put back/);
+  await page.click('#steps .step[data-seq="2"] button[aria-label="Apply again action #2"]');
+  await page.waitForFunction(() => document.querySelector('#steps .step[data-seq="2"] .step-main .tag')?.textContent === 'Applied again');
+  assert.equal(await page.locator('#steps .step[data-seq="2"] .revert button').textContent(), 'Revert');
+  assert.match(await page.locator('#steps .step[data-seq="2"] .step-main .tag').textContent(), /Applied again/);
+  assert.match(await page.locator('#steps .step[data-seq="2"] .timeline').textContent(), /Reverted, then applied again/);
+  assert.equal(await page.locator('.toast.error').count(), 0);
+});

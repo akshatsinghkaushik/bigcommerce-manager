@@ -230,11 +230,15 @@ async fn install_server(op: &OpHandle) -> Result<Value, String> {
     let dir = llama::data_dir().join("llama.cpp");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     unpack(archive, &archive_path, &dir)?;
-    let binary = dir.join(llama::server_file_name());
-    if !binary.exists() {
-        return Err(format!("the {tag} archive held no {}", llama::server_file_name()));
-    }
+    let binary = llama::find_server(&dir).ok_or_else(|| format!("the {tag} archive held no {}", llama::server_file_name()))?;
     make_executable(&binary)?;
+    let kept = binary.parent().map(std::path::Path::to_path_buf);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().filter_map(Result::ok) {
+        let path = entry.path();
+        if Some(path.as_path()) != kept.as_deref() && path.is_dir() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
     let _ = std::fs::remove_file(&archive_path);
     Ok(json!({ "ok": true, "message": format!("llama.cpp {tag} installed") }))
 }

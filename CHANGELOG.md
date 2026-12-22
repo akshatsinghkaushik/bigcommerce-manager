@@ -5,48 +5,143 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
-Desktop app:
+### Putting actions back
 
-- Settings is one dialog with four sections: Store (address and one-time
-  sign-in), Model, Updates and Dependencies. The title bar no longer holds
-  buttons and drags the window.
-- Six models can be chosen in Settings, with size, licence and whether the app's
-  chat tests have passed. The window shows the model in use and whether it is
-  loaded.
-- Downloads, installs, model starts and updates are listed under Operations with
-  progress, speed, time left and a log for each. A finished operation is
-  announced, and a failed one stays on screen with its reason.
-- On macOS an update replaces the app where it is and restarts it. It is offered
-  only when the release is newer than the installed version.
-- Installing the llama.cpp server downloads and unpacks it. The old dialog
-  asked you to unpack it yourself, and its install button answered "unknown
-  dependency llama-server".
-- The "Download llama-server" button downloaded the model file instead of the
-  server.
-- The server is taken from llama.cpp's build releases, which the "latest" release
-  no longer points to.
-- ffmpeg is a listed dependency and is installed through Homebrew, winget or
-  scoop when missing. The app also finds tools in the Homebrew folders, so a
-  run's video is built in the app.
-- The manager binary that ships inside the app is copied to the data directory
-  on every start and is the one the app runs.
-- The live view links to the run's report, video and folder once a run has
-  finished.
-- The window has a test that runs in a browser on fixed data.
+- **Put a typed value back.** Text typed into a field can be put back from the
+  action's entry under Actions. The entry shows the action, then says the text
+  was put back, and offers to apply it again. The same works for a checkbox, a
+  select choice, a group of checkboxes and a move to another page.
+  ![Putting a typed value back in the app](docs/media/changelog/put-an-action-back.gif)
 
-Documentation:
+- **Put an action back from an agent, with `bc_revert`.** A new tool takes the
+  action's number from the run's log and puts back what the action replaced. The
+  clip shows a typed filter being put back on the store, then applied again.
+  ![Putting a typed filter back on the store](docs/media/changelog/put-back-a-filter.gif)
 
-- The README describes the desktop app, which had no section of its own, and
-  lists four tools it had left out.
-- `scripts/check-docs.py` fails when a tool, a command or a link in the docs
-  does not exist. The commit hook and a new CI workflow run it.
-- `AGENTS.md` opens with the steps to finish a change, and states that the app
-  performs any step it can instead of asking the user.
+- **A put back can be put back.** Each put back is an action with its own
+  number and its own record, so putting it back applies the original action
+  again. Only the newest action in that line can be acted on. An older one is
+  refused and told which action to use. (Shown in both clips above.)
 
-- One source of truth for agent instructions and skills, with generated
-  per-client copies and a pre-commit hook that keeps them in sync.
-- A changelog and a decision log, so changes and the reasoning behind them are
-  recorded as the project moves.
+- **A click says it cannot be put back.** A click, a key press and a file upload
+  may have saved, sent or deleted something, so their entries say it cannot be
+  undone from here. An entry for a read says there is nothing to undo.
+  (Shown in the first clip.)
+
+- **The window asks before reopening a page.** Putting back an action that
+  happened on another page reopens that page, which loses whatever was typed on
+  the current page and not saved. (no visible change)
+
+- **A put back does not undo a saved change.** It puts the old value back on the
+  page. When Enter was pressed after typing, the entry warns that the change may
+  have been saved. (no visible change)
+
+- **A checkbox can be switched.** `bc_check` with no `checked` argument now
+  switches the box to its other state. It used to clear the box every time.
+  (no visible change)
+
+- **The audit line records what an action replaced and what a revert undid.**
+  Two fields, `undo` and `reverts`, are added to each line in `audit.jsonl`. A
+  typed action also records the value it typed, which it did not before.
+  (no visible change)
+
+### Seeing what the agent does
+
+- **Each action is listed while the agent works.** A message now shows a line
+  for every action as it starts and ends, with the time it took, and a line that
+  says when the model is choosing its next step. The time since the message is
+  under the list.
+  ![The agent's actions listed while it works](docs/media/changelog/agent-trail.gif)
+
+- **A turn can be stopped.** The Send button becomes Stop while the agent works.
+  It stops the agent after the action it is on now, and the actions that ran
+  stay under Actions. (Shown in the clip above.)
+
+- **Each action can be opened.** An entry under Actions opens to show its
+  arguments, its result or error, and its number in the run. (Shown in the clip
+  above.)
+
+### The window
+
+- **Settings is one dialog with four sections.** Store, Model, Updates and
+  Dependencies replaced the two small dialogs. The title bar now holds only
+  status and no buttons, and it moves the window when dragged.
+  ![The settings dialog](docs/media/changelog/settings.gif)
+
+- **A store can be set up in the app.** The Store section saves the store address
+  and opens a window to sign in once. Until then the chat says that no store is
+  set.
+  ![Setting up a store in the app](docs/media/changelog/store-setup.gif)
+
+- **Operations list what the app does on its own.** Downloads, installs, model
+  starts and updates appear with their progress, and a finished one is reported.
+  A failed one stays on screen with its reason and a link to its log.
+  ![A download in progress under Operations](docs/media/changelog/operations.gif)
+
+- **Six models can be chosen.** Each row shows the model's size, licence and
+  how it did in the app's chat tests. The title bar names the model in use and
+  says whether it is loaded. Qwen3.5 4B, Ministral 3 3B and Qwen3.5 9B passed
+  all four chat turns. The default, Qwen2.5 7B, passed three and picked the
+  wrong action to put back.
+  ![Choosing a model](docs/media/changelog/models.gif)
+
+- **An update can be installed from the app.** On macOS the Updates section
+  downloads the newest release, replaces the app where it is and restarts it.
+  It is offered only when the release is newer than the installed version.
+  ![An update being installed](docs/media/changelog/update.gif)
+
+- **Dependencies are listed with the action for each.** Chrome, ffmpeg and the
+  llama.cpp server are checked on the computer. The app installs what it can.
+  ![Installing a dependency and seeing it fail with its reason](docs/media/changelog/dependencies.gif)
+
+- **The llama.cpp server installs itself.** The install button downloads the
+  server and unpacks it. Before, it answered "unknown dependency llama-server"
+  and the model dialog asked you to unpack an archive. (Shown in the clip above.)
+
+- **The server button no longer downloads the model.** "Download llama-server"
+  saved the 4.7 GB model under the server's name. (no visible change)
+
+- **The server comes from llama.cpp's build releases.** The release llama.cpp
+  calls latest no longer holds the server. The app takes the newest build that
+  does. (no visible change)
+
+- **A run's video is built in the app.** ffmpeg is found in the Homebrew folder,
+  which a desktop session leaves out, and is installed through Homebrew, winget
+  or scoop when missing. Before, a run recorded in the app had no video.
+  (no visible change)
+
+- **The app runs the manager it shipped with.** The manager binary inside the
+  app is copied to the app's data folder on every start, and that copy is the
+  one the app runs. Before, the app could not find the manager inside itself.
+  (no visible change)
+
+- **The live view links to the run's report and video.** The links appear under
+  the live view once a run has finished. (Shown in the agent clip above.)
+
+- **The window has a test.** Thirteen checks run the built window in a browser on
+  fixed data. (no visible change)
+
+### Docs
+
+- **The README describes the desktop app.** It had no section for the app and
+  left out four tools. (no visible change)
+
+- **Four recipes were added.** Setting checkboxes, turning the page of a list,
+  clicking a point when a dialog has no element, and putting an action back.
+  (Shown in the put back clip.)
+
+- **Each changelog entry explains its change and shows it.** Entries are written
+  one per change with a short explanation and a GIF, and other docs and GIFs are
+  updated when a change makes them stale. The rule is the
+  `changelog-and-gifs` skill. (no visible change)
+
+- **Stale docs fail a commit and a CI run.** `scripts/check-docs.py` fails when
+  a tool, a command or a link in the docs does not exist. The commit hook and a
+  new CI workflow run it. (no visible change)
+
+- **Agent instructions open with the steps to finish a change.** They also say
+  that the app performs any step it can instead of asking the user.
+  (no visible change)
 
 ## [0.1.4] - 2026-12-18
 

@@ -102,8 +102,12 @@ fn update(change: impl FnOnce(&mut FileConfig)) -> Result<()> {
     Ok(())
 }
 
+/// Runs live under the data folder, unless `BC_SESSIONS_ROOT` points elsewhere,
+/// which the unit tests use to keep their runs out of a person's list.
 pub fn sessions_root() -> PathBuf {
-    home().join(".local/share/bigcommerce-manager/sessions")
+    std::env::var_os("BC_SESSIONS_ROOT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share/bigcommerce-manager/sessions"))
 }
 
 pub fn no_store_error() -> AppError {

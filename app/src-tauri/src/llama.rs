@@ -24,10 +24,11 @@ pub fn models_dir() -> PathBuf {
 }
 
 /// The copy the app downloaded, then one on `PATH` (Homebrew installs it there).
+/// A llama.cpp archive unpacks into a folder named after its build, with the
+/// server beside the libraries it loads, so the server can sit one level down.
 pub fn server_binary() -> PathBuf {
-    let bundled = data_dir().join("llama.cpp").join(server_file_name());
-    if bundled.exists() {
-        return bundled;
+    if let Some(path) = downloaded_server() {
+        return path;
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
@@ -37,7 +38,31 @@ pub fn server_binary() -> PathBuf {
             }
         }
     }
-    bundled
+    server_dir().join(server_file_name())
+}
+
+fn server_dir() -> PathBuf {
+    data_dir().join("llama.cpp")
+}
+
+/// Find the server in a folder, directly in it or in the newest folder inside it.
+pub fn find_server(dir: &std::path::Path) -> Option<PathBuf> {
+    let direct = dir.join(server_file_name());
+    if direct.is_file() {
+        return Some(direct);
+    }
+    let mut inside: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && path.join(server_file_name()).is_file())
+        .collect();
+    inside.sort_by_key(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok());
+    inside.pop().map(|path| path.join(server_file_name()))
+}
+
+fn downloaded_server() -> Option<PathBuf> {
+    find_server(&server_dir())
 }
 
 pub fn server_file_name() -> String {
@@ -164,4 +189,39 @@ pub async fn download(
     file.flush().await.map_err(|e| e.to_string())?;
     tokio::fs::rename(&tmp, target).await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::find_server;
+
+    #[test]
+    fn the_server_is_found_directly_in_the_folder() {
+        let dir = std::env::temp_dir().join("bcm-find-server-direct");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(super::server_file_name()), "x").unwrap();
+        assert_eq!(find_server(&dir), Some(dir.join(super::server_file_name())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_server_is_found_inside_a_build_folder() {
+        let dir = std::env::temp_dir().join("bcm-find-server-build");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("llama-b2")).unwrap();
+        std::fs::write(dir.join("llama-b2").join(super::server_file_name()), "x").unwrap();
+        assert_eq!(find_server(&dir), Some(dir.join("llama-b2").join(super::server_file_name())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_with_no_server_anywhere_holds_none() {
+        let dir = std::env::temp_dir().join("bcm-find-server-none");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(find_server(&dir), None);
+        assert_eq!(find_server(&dir.join("missing")), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

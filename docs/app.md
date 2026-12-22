@@ -9,6 +9,7 @@ they do from a terminal.
 app/
   index.html, src/           the window: activity, chat, live view, settings
   tests/ui.test.mjs          the window in a browser, on fixed data
+  src/audit.js                 the action trail: what each action did, and putting it back
   src-tauri/src/mcp.rs       MCP client for the manager process
   src-tauri/src/live.rs      newest screencast frame and the audit tail
   src-tauri/src/agent.rs      the chat loop: model, tools, results, repeat
@@ -35,9 +36,25 @@ dragging it moves the window.
 
 | Pane | What it is |
 | --- | --- |
-| Activity (left) | two tabs. **Actions** is the manager's audit log for the current run, failures in red. **Operations** is what the app did on its own, with progress and a log per operation |
+| Activity (left) | two tabs. **Actions** is the manager's audit log for the current run, one card per action. **Operations** is what the app did on its own, with progress and a log per operation |
+| Chat, during a turn | a list under the message: one line per action as it starts and ends, the model waiting between them, and the time taken |
 | Chat (centre) | the input box and the agent's replies. Its header holds the Settings button |
 | Live browser (right) | the newest frame of the browser the agent is driving, and links to the run's report, video and folder once the run has finished |
+
+Each card under Actions shows the action's result or error, and opens to show
+its arguments and its number in the run. A card says what can be done about it:
+read-only actions have nothing to undo, a click or key press cannot be put back,
+and an action that changed a value offers **Revert**. The card's state is in
+place or put back. After a put back it offers **Apply again**, and it lists each
+put back and re-application with its time. What can be put back, and what
+cannot, is in decision
+[0005](decisions/0005-what-can-be-put-back.md) and in the README.
+
+While a turn runs the chat lists each action as the agent takes it. The window
+reads the turn's state between calls (`turn_state`), so nothing is pushed to it.
+The Send button becomes Stop. It sets a flag that the chat loop reads before its
+next action, so the action in flight finishes first and everything that ran
+stays in the audit log.
 
 The live pane is a mirror of the agent's own Chrome, not a second browser.
 One session means the app cannot drift out of sync with what the agent is doing,
@@ -90,23 +107,40 @@ The chosen model is saved in `settings.json` in the app's data directory. The
 default is `qwen2.5-7b-instruct`. A saved id that is no longer in the catalog
 falls back to the default.
 
-| Model | Size (Q4_K_M) | Licence | Chat tests |
-| --- | --- | --- | --- |
-| Qwen2.5 7B Instruct (the default) | 4.68 GB | Apache 2.0 | passed |
-| Qwen3.5 4B | 2.74 GB | Apache 2.0 | not run |
-| Qwen3 4B Instruct (2507) | 2.50 GB | Apache 2.0 | not run |
-| Ministral 3 3B Instruct | 2.15 GB | Apache 2.0 | not run |
-| Gemma 4 E2B | 3.11 GB | Gemma Terms of Use | not run |
-| Qwen3.5 9B | 5.68 GB | Apache 2.0 | not run |
+| Model | Size (Q4_K_M) | Licence | Chat turns passed, of four |
+| Qwen2.5 7B Instruct (the default) | 4.68 GB | Apache 2.0 | 3 of 4 |
+| Qwen3.5 4B | 2.74 GB | Apache 2.0 | 4 of 4 |
+| Qwen3 4B Instruct (2507) | 2.50 GB | Apache 2.0 | 2 of 4 |
+| Ministral 3 3B Instruct | 2.15 GB | Apache 2.0 | 4 of 4 |
+| Gemma 4 E2B | 3.11 GB | Gemma Terms of Use | 3 of 4 |
+| Qwen3.5 9B | 5.68 GB | Apache 2.0 | 4 of 4 |
 
 The app marks a model as downloaded once its file reaches 95% of the published
 size. A download writes to a `.part` file and renames it when the last byte
 lands, so a stopped download never looks complete.
 
-A model passes the chat tests when `BC_E2E=1 cargo test --release --test
-agent_loop` completes against it. To try another model, select it in Settings,
-load it, then run that suite. When it passes, set `tested: true` in the catalog
-and update this table.
+A model passes when `BC_E2E=1 cargo test --release --test agent_loop --
+--test-threads=1` completes against it: four turns against a signed-in store. To
+try another model, start `llama-server` on its file, then run that suite. When it
+has run, set `tests` in the catalog to `passed` or `failed`, write the note to
+say what it did, and update this table.
+
+The default stays `qwen2.5-7b-instruct`. It is the model the three task turns
+were written against. Changing the default is a decision for the person who
+uses the app. Three smaller models passed all four turns in this run.
+
+Each model was run once, on 2026-12-22. Each test model was downloaded, tested,
+and its file removed afterwards. A small model varies between runs, so a second
+run can differ.
+
+| Model | Where am I | Filter the list, name the products | Open another section | Find an earlier action, put it back |
+| --- | --- | --- | --- | --- |
+| Qwen2.5 7B Instruct | passed | passed | passed | failed: it put back the wrong action |
+| Qwen3.5 4B | passed | passed | passed | passed |
+| Qwen3 4B Instruct (2507) | passed | passed | failed: it answered without moving | failed: it could not find the action |
+| Ministral 3 3B Instruct | passed | passed | passed | passed |
+| Gemma 4 E2B | passed | passed | passed | failed: it could not find the action |
+| Qwen3.5 9B | passed | passed | passed | passed |
 
 ## What the app does for you
 
@@ -186,9 +220,14 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: nine checks in
+- The window in a browser, on fixed data: thirteen checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
-  the operations list, update offers and the store setup.
+  the operations list, update offers, the store setup, a turn listing its
+  actions, the stop button and putting an action back.
+- Putting actions back on the signed-in store, through one manager process:
+  `tests/revert_live.rs` types into the products filter, puts it back, applies
+  it again, refuses the original after that, goes back to a page, and refuses a
+  click (2026-12-22).
 - Linux: on clean Ubuntu 22.04 containers, the published 0.1.3 `.deb` installs as
   `big-commerce-manager` and `/usr/bin/bigcommerce-manager-app` runs under Xvfb
   for 20 seconds without an error, and the `.AppImage` does the same for 25
@@ -201,20 +240,26 @@ release without touching the published one.
   navigation turn.
 
 Not checked since the changes of 2026-12-22: the Linux and Windows builds of
-the app, the Intel Mac build, and the live chat suites, which need a signed-in
-store and a running model server.
+the app, and the Intel Mac build.
 
 ## The GIFs
 
-`docs/media/app/app-tour.gif` is recorded from the built app in `?mock=1` mode by
-`app/scripts/record-gifs.mjs`. Playwright drives the real markup and the real
-styles, so what the GIF shows is what ships. Re-record after a UI change:
+`docs/media/app/app-tour.gif` and the GIFs under `docs/media/changelog/` are
+recorded from the built app in `?mock=1` mode by `app/scripts/record-gifs.mjs`.
+Playwright drives the real markup and the real styles, so what a GIF shows is
+what ships. One scene is named after each changelog entry that changes the
+window. Re-record after a UI change:
 
 ```bash
 cd app
-npx vite build && npx vite preview --port 4183 &
-node scripts/record-gifs.mjs
+npx vite build
+node scripts/record-gifs.mjs put-an-action-back    # one scene
+node scripts/record-gifs.mjs all                  # every scene and the tour
 ```
+
+A run on the store is recorded by `scripts/record-operation.py` from the
+manager's own screencast. The rules for both are in the
+[changelog-and-gifs](agents/skills/changelog-and-gifs.md) skill.
 
 ## The icon
 
@@ -243,11 +288,13 @@ The signing setup and the Windows smoke run are in [maintaining.md](maintaining.
 cd app/src-tauri
 cargo test                       # models, updates, operations and dependencies
 BC_E2E=1 cargo test --test handshake    # the manager answers over MCP
-BC_E2E=1 cargo test --test agent_loop   # one real turn, and one multi-step action
+BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1   # four real turns. One puts an action back
 ```
 
 The live suites need a signed-in store. `agent_loop` also needs llama-server
 running on 8081 with a model.
+
+The results of each model are in the models table above.
 
 ```bash
 cd app

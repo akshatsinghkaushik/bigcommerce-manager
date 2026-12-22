@@ -15,6 +15,8 @@ Run each of these. A change is not finished while one fails or is skipped.
 | 3. Docs | `python3 scripts/check-docs.py` | a tool, command or link in the docs no longer exists |
 | 4. Changelog | a line under `[Unreleased]` in `CHANGELOG.md` | a behaviour changed and nothing says so |
 | 5. The doc that owns the topic | find it in `docs/agents/skills/keeping-docs-current.md` | the prose still describes the old behaviour |
+| 5a. The changelog entry and its GIF | one entry per change, with a GIF, as in `docs/agents/skills/changelog-and-gifs.md` | a change has no entry, its entry has no explanation, or it shows nothing |
+| 5b. Other docs and GIFs made stale | the table in that skill | a doc or a GIF still shows the old behaviour |
 | 6. Agent instructions | `sh scripts/sync-agents.sh --check` | `AGENTS.md` or a skill changed and the copies are stale |
 
 Steps 3 to 5 are not a follow-up task and are not left for the user. They are
@@ -30,6 +32,10 @@ part of the change. Do them before you report the work as done.
 - **Show what is happening.** Work that takes time reports its progress and its
   log through an operation record (`ops::OpHandle`), and its failure says what
   went wrong.
+- **Record what an action replaces.** An action that changes a value on the page
+  returns `__undo` from its handler, so `bc_revert` can put it back. A new
+  action that changes a value does the same. An action that cannot be put back
+  returns none, and the window says why.
 
 ## Layout
 
@@ -38,7 +44,9 @@ part of the change. Do them before you report the work as done.
 | `src/browser.rs` | Chrome lifecycle, CDP over one websocket, screencast, settle |
 | `src/probe.js` | the in-page half: frame walk, refs, element descriptions |
 | `src/ops.rs` | the operations (goto, page, click, type, upload, query...) with audit |
-| `src/mcp.rs` | the 24 tools and two resources |
+| `src/mcp.rs` | the 25 tools and two resources |
+| `app/src/audit.js` | the action trail in the window, and putting an action back |
+| `tests/revert_live.rs` | putting actions back on the signed-in store, over MCP in one process |
 | `src/session.rs` | audit.jsonl, screenshots, frames, report.html/md, video.mp4 |
 | `src/inventory.rs`, `src/changelog.rs` | the page crawler and the docs changelog watcher |
 | `app/src-tauri/src/agent.rs` | the chat loop |
@@ -51,6 +59,8 @@ part of the change. Do them before you report the work as done.
 | `docs/` | everything a person reads; `docs/agents/skills/` is for agents |
 | `docs/decisions/` | why a choice was made, one record each |
 | `scripts/check-docs.py` | checks that the docs agree with the code |
+| `scripts/record-operation.py` | records a run on the store as a GIF for a changelog entry |
+| `app/scripts/record-gifs.mjs` | records the window as a GIF per changelog entry |
 | `scripts/sync-agents.sh` | generates every client's instructions and skill copies |
 
 ## Build and test
@@ -80,6 +90,10 @@ cd app/src-tauri
 BC_E2E=1 cargo test --release --test features   -- --test-threads=1  # every tool
 BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1  # model turns
 ```
+
+A sequence of separate command line calls does not keep what was typed on the
+page. A live test that needs state from an earlier call speaks MCP to one
+process: see `tests/revert_live.rs`.
 
 ## Rules worth not relearning
 
@@ -135,6 +149,22 @@ BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1  # model tur
   again in a loop.
 - **The window title bar has no buttons.** It is the drag region. Actions
   belong in a pane or in Settings.
+- **A value action records what it replaced.** The handler puts `__undo` in its
+  result and `trace` writes it to the audit line as `undo`. Kinds: `text`,
+  `checked`, `checked_many`, `selected`, `location`.
+- **A revert is an action.** It records `reverts` and its own `undo`, so it can
+  be reverted in turn. `Session::chain_head` follows the chain. Only the newest
+  action in a chain may be reverted.
+- **A revert finds a field by its visible name**, never by a ref. A ref is a
+  position and has expired by then.
+- **A put back may reopen a page.** When the action happened on another page,
+  `return_to` goes there first, which drops unsaved entries on the current
+  page. The result says so with `reopened`.
+- **The turn is read, not pushed.** `agent::Turn` holds the running flag, the
+  thinking flag and the calls. `turn_state` returns it. `agent_cancel` sets a
+  flag that `run_turn` reads before its next action.
+- **`checked` is sent only when it is set.** The in-page code reads an absent
+  `checked` as switch to the other state. `null` would mean set to false.
 
 ## The model
 
@@ -144,12 +174,13 @@ model is described: add a model there and nowhere else. The chosen model is save
 as its id in `settings.json` in the app's data directory.
 
 The default is Qwen2.5 7B Instruct Q4_K_M (`models/model.gguf`, the file name
-from before the catalog existed). It is the only model that has passed
-`agent_loop`. A new entry is `tested: false` until that suite passes against it.
-Do not set `tested: true` on a model you have not run.
+from before the catalog existed). Its `tests` is `passed-task-turns`. A new entry starts as
+`untested` until `agent_loop` has run against it. Then set `tests` to `passed`
+or `failed`, write what it did in `note`, and update the table in
+`docs/app.md`. Never write `passed` for a model you have not run.
 
 The server runs with `--jinja` and a 16k context, because a page read plus
-twenty-four tool schemas does not fit in 8k. The 3B Qwen was tried and removed:
+twenty-five tool schemas does not fit in 8k. The 3B Qwen was tried and removed:
 it repeated failing calls and narrated work it had not done. Reasoning for that
 is in `docs/decisions/0001-local-model-is-7b.md`, and the catalog is described in
 `docs/app.md`.
@@ -199,7 +230,9 @@ the table at the top of this file. The owner of each fact is in
 4. regenerate anything generated (`knowledge/`, `docs/features/`, the matrix),
    never edited directly;
 5. an ADR in `docs/decisions/` only when you chose between approaches;
-6. `python3 scripts/check-docs.py`, then fix what it reports.
+6. `python3 scripts/check-docss.py`, then fix what it reports;
+7. one changelog entry per change, with its explanation and its GIF, as in
+   `docs/agents/skills/changelog-and-gifs.md`.
 
 Agent instructions have one source: `AGENTS.md` and `docs/agents/skills/*.md`.
 `scripts/sync-agents.sh` writes the per-client files and the hook re-runs it, so
