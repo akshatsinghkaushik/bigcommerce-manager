@@ -1,102 +1,75 @@
 # Architecture
 
-One Rust binary, one headless Chrome, no intermediate service. The MCP transport
-is stdio JSON-RPC, so any harness that speaks MCP can run it.
+One Rust binary and one Chrome it owns. MCP over stdio. No other service.
 
 ```mermaid
 flowchart LR
-    A[Agent or CLI] -->|MCP tools over stdio| S[bigcommerce-manager]
-    S -->|DevTools protocol over ws| C[Headless Chrome]
-    C -->|page + same-origin iframe| P[Control panel]
-    S -->|audit.jsonl, steps, frames| R[Run folder]
-    R -->|ffmpeg| V[video.mp4]
-    R --> H[report.html]
-    R --> M[report.md]
+    A[Agent or CLI] -->|MCP over stdio| S[bigcommerce-manager]
+    S -->|DevTools protocol| C[Headless Chrome]
+    C --> P[Control panel]
+    S --> R[(Run folder)]
+    R --> V[video.mp4] & H[report.html] & M[report.md]
 ```
 
-## Why it drives a browser instead of an API
+**Why a browser and not the API:** the panel has features the public APIs lack,
+and the agent gets exactly the signed-in person's permissions.
 
-The control panel has features that the public APIs do not expose, and every
-feature follows the account's own permissions. Driving the UI means an agent can
-do exactly what the signed-in person can do, no more, and the platform enforces
-the rest.
+## Frames
 
-## The frames
-
-Every control panel section renders inside a same-origin iframe:
+Every section renders in a same-origin iframe.
 
 ```mermaid
 flowchart TB
-    T[Top document: the shell] --> N[Side navigation and header]
+    T[Top document] --> N[Navigation and header]
     T --> I["#content-iframe"]
-    I --> L[Legacy screen: /admin/index.php?ToDo=...]
-    I --> R[React screen: /manage/microapps/ng-*]
+    I --> L["Legacy screen: /admin/index.php?ToDo=..."]
+    I --> R["React screen: /manage/microapps/ng-*"]
 ```
 
-A selector run from the top document cannot see inside `#content-iframe`, so the
-server injects a probe (`src/probe.js`) with `Runtime.evaluate`, which walks the
-whole frame tree, assigns each interactive element a reference, and returns
-plain JSON. Refs are a frame index plus a child-index path, so they survive a
-re-render that keeps the shape of the tree and fail loudly (`stale_ref`) when the
-page has moved on.
+| Part | How it works |
+| --- | --- |
+| Probe | `src/probe.js`, injected with `Runtime.evaluate`, walks every frame and returns JSON |
+| Ref | a frame index and child path. It fails with `stale_ref` once the page changes |
+| Click | real `Input.dispatchMouseEvent` at the element's position, not a synthetic event |
+| Typing | focus, empty through the native setter, then `Input.insertText` |
 
-## Input
-
-Clicks are not synthetic events. The server asks the probe for the element's
-position in top-level viewport pixels, then sends `Input.dispatchMouseEvent` at
-that point, so the page sees a real press. Typing focuses the field the same
-way, empties it through its native setter (a controlled input needs that before
-it will accept a value), then sends `Input.insertText`.
+## One click
 
 ```mermaid
 sequenceDiagram
     participant A as Agent
     participant S as Server
     participant C as Chrome
-    participant P as Control panel
     A->>S: bc_click ref 12
-    S->>C: Runtime.evaluate: locate element
+    S->>C: locate the element
     C-->>S: x, y, name, role
-    S->>C: Input.dispatchMouseEvent pressed at x, y
-    C->>P: real click
-    S->>C: Runtime.evaluate: signature until stable
-    C-->>S: settled
-    S-->>A: clicked link "Add", plus the calls it made
+    S->>C: mouse press at x, y
+    S->>C: page signature, until stable
+    S-->>A: clicked link "Add" and the requests it made
 ```
 
-## Waiting
+## Waiting and the browser
 
-`settle` treats a stable DOM as necessary but not sufficient: the shell mounts
-its content frame from script, and React screens hydrate after that, so a
-missing or blank `#content-iframe` on a `/manage` page counts as not ready. Three
-quiet samples are required before an action is considered finished.
+| Rule | Why |
+| --- | --- |
+| A blank `#content-iframe` is not ready | the shell mounts it from script |
+| Three quiet samples before "done" | React screens mount in bursts |
+| A second process joins the running Chrome | CLI and MCP share one window |
+| A browser that stops answering is replaced | waiting would hang every call |
 
-## The browser
+Chrome runs `--headless=new` on `~/.local/share/bigcommerce-manager/profile`.
 
-`src/browser.rs` starts Chrome with `--headless=new` on the profile in
-`~/.local/share/bigcommerce-manager/profile`, reads `DevToolsActivePort`,
-and attaches over a WebSocket. A second process on the same profile joins the
-running browser instead of starting another one, which is how the CLI and a live
-MCP session share a single window. A browser that accepts the socket and then
-stops answering is killed and replaced rather than waited on.
-
-## The run
-
-Every tool call is one audit line, one screenshot when the page could have
-changed, and the network calls it caused. Frames from `Page.startScreencast`
-accumulate for the video. `session stop` builds `report.html`, `report.md` and
-`video.mp4` from the run folder. Details in
-[audit-and-reports.md](audit-and-reports.md).
-
-## Source layout
+## Source
 
 | File | Job |
 | --- | --- |
-| `src/main.rs` | CLI, the map crawler and the inventory command |
-| `src/mcp.rs` | MCP over stdio: tool schemas and dispatch |
-| `src/ops.rs` | the operations, each one audited |
-| `src/browser.rs` | Chrome lifecycle, DevTools protocol, input, network capture |
-| `src/probe.js` | the in-page half: frame walk, refs, element descriptions |
-| `src/session.rs` | run folder, audit file, video, both reports |
-| `src/inventory.rs` | walks every route and writes `docs/features/` |
-| `src/changelog.rs` | watches the public changelog for new entries |
+| `src/main.rs` | CLI, crawler and inventory commands |
+| `src/mcp.rs` | tool schemas and dispatch |
+| `src/ops.rs` | the operations, each audited |
+| `src/browser.rs` | Chrome, DevTools, input, network capture |
+| `src/probe.js` | the in-page half |
+| `src/session.rs` | run folder, video, reports |
+| `src/inventory.rs` | writes `docs/features/` |
+| `src/changelog.rs` | watches the public changelog |
+
+What a run records: [audit-and-reports.md](audit-and-reports.md).

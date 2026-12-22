@@ -5,6 +5,17 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **The title bar lines up with the window buttons.** On macOS it is now 28px,
+  so the logo and name sit level with the close and minimise buttons. (too small
+  to show: a 16px height change)
+
+- **The README shows the app and the MCP server.** A GIF of each is at the top,
+  and the text is much shorter.
+  ![An agent's tool calls beside the pages they open](docs/media/mcp-tour.gif)
+
+- **Docs are tables, diagrams and GIFs.** The long paragraphs are gone, and the
+  docs skill asks for this shape from now on. (no visible change in the app)
+
 - **Chats.** The left side now lists chats, and each keeps its own messages and
   actions, so switching chat changes the action log and its count. A plus button
   by the chat title, and one in the list, start a new chat.

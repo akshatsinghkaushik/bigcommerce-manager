@@ -1,79 +1,36 @@
-# Maintaining the docs
+# Maintaining
 
-Three things go stale: the route map, the feature inventory, and the changelog
-snapshot. Each has a command, and each is safe to re-run.
+## Keep the generated data fresh
 
-## Route map (`knowledge/navmap.json`)
-
-The side navigation, crawled. Re-run when sections or sub-pages change:
-
-```bash
-bigcommerce-manager crawl
-cargo build --release        # the map is embedded in the binary
+```mermaid
+flowchart LR
+    a[changelog] -->|navigation changed| b[crawl] --> c[inventory] --> d[read the diff] --> e[update recipes and tests]
 ```
 
-## Feature inventory (`docs/features/`)
+| Data | Command | Notes |
+| --- | --- | --- |
+| Route map, `knowledge/navmap.json` | `bigcommerce-manager crawl`, then `cargo build --release` | the map is built into the binary |
+| Feature inventory, `docs/features/` | `bigcommerce-manager inventory` | about 12 minutes. `--retry` redoes only unsupported pages, `--only <path>` one |
+| Changelog snapshot | `bigcommerce-manager changelog`, `--update` to accept | a weekly job logs new entries to `~/Library/Logs/bigcommerce-changelog.log` |
 
-Walks every route in the map and records what each page offers, with a status
-tag. This is the slow one: about one page every six seconds.
+A page that flips from `[Supported]` to `[WIP]` is a driver bug or a platform
+change.
 
-```bash
-bigcommerce-manager inventory              # every route, about 12 minutes
-bigcommerce-manager inventory --retry      # only the pages not yet supported
-bigcommerce-manager inventory --only add   # one matching route, for a fix
-```
+## Release
 
-`--retry` is the one to use while working through the tail: it keeps every page
-that already came out `[Supported]` and re-inspects the rest.
+| Step | Do |
+| --- | --- |
+| 1 | bump `Cargo.toml`, `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, `app/package.json` (and the lock file) |
+| 2 | move `[Unreleased]` in `CHANGELOG.md` under the version |
+| 3 | tag `v<version>` and push it. CI builds Windows and Linux |
+| 4 | build macOS here (`app/scripts/build-macos.sh`) and attach the zip and dmg |
+| 5 | `gh workflow run windows-smoke -f tag=v<version>` |
 
-It produces one markdown file per section, an index, and `_inventory.json` for
-anything that wants to diff two runs.
+The in-app macOS update installs the zip, so every release needs it.
 
-## Changelog (`docs/features/_changelog.json`)
+## Signing (wired, off)
 
-`docs.bigcommerce.com/changelog.md` is published as markdown, so the parser is a
-date line followed by a title. The first run writes the snapshot; later runs
-report only entries that are not in it.
-
-```bash
-bigcommerce-manager changelog            # what is new since the snapshot
-bigcommerce-manager changelog --update   # accept the current list
-```
-
-A weekly job runs the first form and appends the result to
-`~/Library/Logs/bigcommerce-changelog.log`, so a platform change shows up
-without anyone remembering to look.
-
-## The loop that keeps this honest
-
-1. `changelog` shows what the platform changed.
-2. `crawl` if the side navigation changed.
-3. `inventory` to re-tag the pages.
-4. Read the diff: a page that flipped from `[Supported]` to `[WIP]` is a bug in
-   the driver or a change worth knowing about.
-5. Update `docs/operations/` when a workflow is newly possible, and add a test
-   in `tests/live.rs` for the ones worth guarding.
-
-## Releasing and signing
-
-Tag `v<version>` after bumping the four manifests (`Cargo.toml`,
-`app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, `app/package.json`).
-CI builds Linux and Windows and publishes the bundles; macOS is built here with
-`app/scripts/build-macos.sh` (a universal app, so Intel and Apple Silicon share one
-download) and uploaded to the same release, because this
-account's runners refuse macOS jobs.
-
-The script signs when the keychain holds a `Developer ID Application` identity,
-and notarizes when `APPLE_ID`, `APPLE_PASSWORD` (an app-specific password) and
-`APPLE_TEAM_ID` are set. Without them the build is unsigned, and it prints that.
-
-Windows CI signs when the repository has `WINDOWS_CERT_PFX` (the base64 of a
-.pfx) and `WINDOWS_CERT_PASSWORD` secrets; without them the step is skipped.
-
-After publishing, `gh workflow run windows-smoke -f tag=v<version>` installs the
-release on a `windows-latest` runner, starts it, and fails if the app exits
-within twenty seconds. It tests the published installer, not the tree.
-
-The in-page helpers that classify controls (`typeable`, `roleOf`) run without a
-page and have tests: `node --test tests/probe.test.mjs`. The rest of `probe.js`
-needs a real page and is covered by the live suites.
+| Platform | Turns on when |
+| --- | --- |
+| macOS | a `Developer ID Application` identity is in the keychain. Notarises with `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` |
+| Windows | the `WINDOWS_CERT_PFX` and `WINDOWS_CERT_PASSWORD` secrets exist |

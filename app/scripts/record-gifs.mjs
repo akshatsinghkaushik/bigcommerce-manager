@@ -151,15 +151,19 @@ const SCENES = {
     await shot();
     await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');
     await page.click('#send');
-    await page.waitForTimeout(2600);
+    await page.waitForTimeout(1500);
+    await shot();
+    await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send', null, { timeout: 15000 });
+    await shot();
+    await page.click('#steps .step[data-seq="2"] .step-more');
+    await page.click('#steps .step[data-seq="2"] button[aria-label="Revert action #2"]');
+    await page.waitForTimeout(900);
+    await shot();
+    await page.click('#tab-chats');
     await shot();
     await page.click('#settings-btn');
     await page.click('#stab-model');
     await page.waitForTimeout(500);
-    await shot();
-    await page.keyboard.press('Escape');
-    await page.click('#notifications-btn');
-    await page.waitForTimeout(400);
     await shot();
   },
 };

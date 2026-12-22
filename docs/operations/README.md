@@ -1,15 +1,12 @@
 # Operations
 
-Task-level recipes: what to ask an agent, and the sequence it should take. Each
-one is written against the tool names in this server, so it can be pasted into a
-prompt.
+Recipes: what to ask, and the calls it takes.
 
-The pattern is always the same: read, act by reference, read again. Refs expire
-when the page changes, which is why every recipe between two actions has a
-`bc_page` in it.
-
-Four of these have a recorded sample in [../media/](../media/README.md), cut from
-the video a run produces.
+```mermaid
+flowchart LR
+    read[Read the page] --> act[Act on a ref or label] --> read
+    act --> log[(audit log)] --> undo[bc_revert if needed]
+```
 
 ## Read a list, and the calls behind it
 
@@ -21,8 +18,7 @@ bc_page   { "mode": "elements", "max": 80 }
 bc_query  { "selector": "table tbody tr", "limit": 20 }
 ```
 
-The `bc_query` rows carry the text, the href and any checkbox state, which is
-usually enough without reading the page as prose.
+Rows carry text, link and checkbox state.
 
 ![browse products](../media/browse-products.gif)
 
@@ -38,8 +34,7 @@ bc_click  { "text": "Filter" }
 bc_query  { "selector": "table tbody tr" }
 ```
 
-The click returns the network calls it made, so the run records the request that
-did the work.
+The click returns the requests it caused.
 
 ![filter products](../media/filter-products.gif)
 
@@ -52,8 +47,7 @@ bc_goto   { "path": "/manage/products/add" }
 bc_page   { "mode": "elements", "max": 200 }
 ```
 
-The form is a React screen inside the content frame. Its fields come back with
-their required state and, for selects, their options.
+Fields come back with required state and select options.
 
 ![open the add product form](../media/open-add-product.gif)
 
@@ -66,9 +60,7 @@ bc_page   { "mode": "elements" }
 bc_type   { "text": "Product Name *", "value": "Canvas Tote" }
 ```
 
-`bc_type` reports the value the page ended up with. A controlled input that
-ignored the keystrokes shows an empty `value`, which is the signal to re-read the
-page rather than retry blindly.
+`bc_type` returns the value the field ended with. Empty means read the page again.
 
 ## Attach a file to an import
 
@@ -80,10 +72,8 @@ bc_page   { "mode": "elements" }
 bc_upload { "selector": "input[type=file]", "path": "/Users/you/exports/products.csv" }
 ```
 
-Upload is the one action a page cannot do itself, so it goes through the
-protocol. The reply reports the field's value, which Chrome sets to
-`C:\\fakepath\\<name>`; that is the proof the file attached. Nothing is imported
-until the page's own Continue is clicked, which is a separate, confirmable step.
+A `C:\\fakepath\\<name>` value proves the file attached. Nothing is imported until
+Continue is clicked.
 
 ## Change a select
 
@@ -111,7 +101,7 @@ bc_wait   { "text": "Success", "timeoutMs": 15000 }
 bc_session { "action": "stop" }
 ```
 
-Returns the run folder, `report.html`, `report.md` and `video.mp4`.
+Returns the folder, both reports and the video.
 
 ## Set checkboxes, one or many
 
@@ -124,10 +114,8 @@ bc_check_many  { "on": ["Featured", "On sale"], "off": [] }
 bc_page        { "mode": "elements" }
 ```
 
-`checked` is `true` or `false`. Leave it out to switch the box to its other
-state. `bc_check_many` sets every label in `on` and clears every label in `off`
-in one pass, and reports the labels it could not find. Each of these actions
-records the state it replaced, so either can be put back.
+Leave `checked` out to switch the box. `bc_check_many` sets `on`, clears `off`
+and reports labels it could not find. Both can be reverted.
 
 ## Turn the page of a list
 
@@ -140,23 +128,20 @@ bc_next_page { "direction": "next" }
 bc_query     { "selector": "table tbody tr", "limit": 20 }
 ```
 
-`direction` is `next` or `prev`. Turning a page only moves the view. Nothing
-on the store changes and there is nothing to put back.
+`direction` is `next` or `prev`. Nothing to revert.
 
 ## Click a point when a dialog has no element
 
 > "Dismiss the cookie notice."
 
-A dialog in a closed shadow root is invisible to the page listing, so there is
-no ref for it. Read its button's position from a screenshot and click the point.
+For dialogs hidden in a closed shadow root: read the position from a screenshot.
 
 ```text
 bc_screenshot  { "label": "dialog" }
 bc_click_at    { "x": 912, "y": 388 }
 ```
 
-The point is in page pixels, taken from the screenshot's size. A click cannot be
-put back, because the click may have saved, sent or deleted something.
+Page pixels. A click cannot be reverted.
 
 ## Put an action back
 
@@ -168,14 +153,14 @@ bc_revert  { "seq": 4 }
 bc_page    { "mode": "elements" }
 ```
 
-`seq` is the action's number in the run's log. `bc_revert` puts back what that
-action replaced: text it typed, a checkbox it set, a select choice it made, a
-group of checkboxes, or the page the run was on before a navigation.
-
-A put back is an action of its own, with its own number, so it can be put back
-in turn. That applies the original action again. Only the newest action in that
-line can be acted on. An older one answers `not_the_newest` and names the action
-to use instead.
+| Rule | |
+| --- | --- |
+| `seq` | the action's number in the run log |
+| Reverts | text, checkbox, select, checkbox group, page move |
+| A revert | is an action too, so it can be reverted |
+| Only | the newest in a chain |
+| Saved changes | are not undone |
+| Other page | it is reopened, unsaved entries are lost |
 
 Three refusals to expect:
 

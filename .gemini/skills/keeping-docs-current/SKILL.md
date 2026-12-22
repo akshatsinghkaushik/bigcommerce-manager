@@ -22,6 +22,28 @@ Run every row. If a row does not apply, say why in your report.
 | 5 | Write a decision record in `docs/decisions/` only when you chose between approaches. Copy the template in its README and add a row to its index | a future reader would ask why it is like this |
 | 6 | Run `python3 scripts/check-docs.py` and fix everything it prints | a tool, a command or a link in the docs does not exist |
 
+## How a doc is written
+
+Structure first. A reader should get the answer by scanning.
+
+| Use | For |
+| --- | --- |
+| a table | options, fields, settings, commands, symptoms |
+| a mermaid diagram | a flow, a chain, who calls what |
+| a GIF | anything a person sees. Under the heading it illustrates |
+| a short bullet or one sentence | a rule that fits nowhere else |
+
+| Limit | |
+| --- | --- |
+| Paragraphs | three lines at most. Longer becomes a table or diagram |
+| Sections | a heading, then the structure. No introduction that restates the heading |
+| README | short: what it is, the app and MCP GIFs at the top, install, tables, links. Detail goes in `docs/` |
+| History | belongs in `CHANGELOG.md`, not in a doc |
+
+README GIFs: `docs/media/app/app-tour.gif` (`node scripts/record-gifs.mjs tour`
+in `app`) and `docs/media/mcp-tour.gif` (`node scripts/record-mcp.mjs`). Record
+both again when the window or the tools they show change.
+
 ## Where each fact belongs
 
 | Fact | Lives in |

@@ -27,6 +27,10 @@ body {
   display: flex; flex-direction: column; overflow: hidden;
 }
 body:not(.macos) #titlebar { padding-left: 14px; }
+/* macOS centres its window buttons 14px from the top, so the bar is 28px there. */
+body.macos #titlebar { height: 28px; }
+body.macos .logo { width: 16px; height: 16px; }
+body.macos .brand { font-size: 12px; line-height: 16px; }
 h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.01em; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

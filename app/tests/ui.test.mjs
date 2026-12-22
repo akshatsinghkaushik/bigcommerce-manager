@@ -318,3 +318,14 @@ test('active states are blue-violet and inactive ones grey', async () => {
   assert.equal(await colour('#bridge', 'color'), 'rgb(157, 140, 255)');
   assert.equal(await colour('#send', 'backgroundColor'), 'rgb(75, 61, 245)');
 });
+
+test('on macOS the title sits level with the window buttons, in a 28px bar', async () => {
+  await open();
+  await page.waitForFunction(() => document.body.classList.contains('macos'));
+  const bar = await page.locator('#titlebar').boundingBox();
+  assert.equal(Math.round(bar.height), 28);
+  for (const selector of ['#titlebar .brand', '#titlebar .logo']) {
+    const box = await page.locator(selector).boundingBox();
+    assert.ok(Math.abs(box.y + box.height / 2 - 14) <= 1, `${selector} is centred at ${box.y + box.height / 2}`);
+  }
+});

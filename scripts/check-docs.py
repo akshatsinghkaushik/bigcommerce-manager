@@ -64,6 +64,12 @@ def broken_links() -> list[str]:
     return broken
 
 
+def missing_tours() -> list[str]:
+    head = "\n".join((ROOT / "README.md").read_text().splitlines()[:30])
+    wanted = ["docs/media/app/app-tour.gif", "docs/media/mcp-tour.gif"]
+    return [f"README.md does not show {gif} near the top" for gif in wanted if gif not in head]
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -80,6 +86,7 @@ def main() -> int:
             problems.append(f"{path.relative_to(ROOT)} tells the reader to run `{command}`, which src/main.rs does not have")
 
     problems.extend(broken_links())
+    problems.extend(missing_tours())
 
     for problem in problems:
         print(f"check-docs: {problem}")
