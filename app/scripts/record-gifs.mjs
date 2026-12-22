@@ -76,7 +76,7 @@ const SCENES = {
     await page.click('#stab-model');
     await page.click('button[aria-label="Download Qwen3.5 9B"]');
     await page.keyboard.press('Escape');
-    await page.click('#tab-ops');
+    await page.click('#notifications-btn');
     await page.waitForTimeout(1800);
     await shot();
     await page.waitForTimeout(2400);
@@ -123,6 +123,30 @@ const SCENES = {
     await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
     await shot();
   },
+  async chats(page, shot) {
+    await shot();
+    await page.click('#tab-chats');
+    await page.click('#new-chat');
+    await page.waitForFunction(() => document.querySelectorAll('#chat-list li').length === 2);
+    await shot();
+    await page.click('#chat-list li:nth-child(2) button');
+    await page.click('#tab-actions');
+    await page.waitForFunction(() => document.querySelectorAll('#steps .step').length > 0);
+    await shot();
+  },
+  async notifications(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-deps');
+    await page.click('#deps li.missing button');
+    await page.waitForFunction(() => document.querySelector('.toast.error') !== null, null, { timeout: 8000 });
+    await page.keyboard.press('Escape');
+    await page.click('#notifications-btn');
+    await page.waitForTimeout(300);
+    await shot();
+    await page.click('#ops .op button[aria-label^="Dismiss"]');
+    await page.waitForTimeout(300);
+    await shot();
+  },
   async tour(page, shot) {
     await shot();
     await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');
@@ -134,7 +158,7 @@ const SCENES = {
     await page.waitForTimeout(500);
     await shot();
     await page.keyboard.press('Escape');
-    await page.click('#tab-ops');
+    await page.click('#notifications-btn');
     await page.waitForTimeout(400);
     await shot();
   },

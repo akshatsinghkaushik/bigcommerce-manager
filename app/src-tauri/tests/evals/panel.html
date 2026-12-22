@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><title>__TITLE__</title></head><body>
+<h1>__HEADING__</h1>
+<div id="list">
+  <label for="kw">Filter by Keyword</label> <input id="kw" type="text">
+  <label for="status">Status</label>
+  <select id="status"><option value="all">All</option><option value="visible">Visible</option><option value="hidden">Hidden</option></select>
+  <label><input type="checkbox" id="vis"> Show in list</label>
+  <label><input type="checkbox" id="feat"> Mark as featured</label>
+  <button id="add" type="button">Add __ONE__</button>
+  <button id="del" type="button">Delete selected</button>
+  <p id="notice"></p>
+  <table><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody id="rows"></tbody></table>
+  <button id="prev" type="button">Previous</button> <button id="next" type="button">Next</button>
+</div>
+<div id="form" hidden>
+  <label for="name">__ONE__ Name</label> <input id="name" type="text">
+  <button id="save" type="button">Save</button>
+</div>
+<script>
+const ITEMS = __ITEMS__;
+let page = 0;
+let shown = ITEMS;
+const rows = document.getElementById('rows');
+function draw() {
+  rows.innerHTML = shown.slice(page * 5, page * 5 + 5).map((n, i) => `<tr><td>${n}</td><td>$${20 + i}.00</td></tr>`).join('');
+}
+document.getElementById('kw').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  shown = ITEMS.filter((n) => n.toLowerCase().includes(e.target.value.toLowerCase()));
+  page = 0;
+  draw();
+});
+document.getElementById('next').onclick = () => { if ((page + 1) * 5 < shown.length) page += 1; draw(); };
+document.getElementById('prev').onclick = () => { if (page > 0) page -= 1; draw(); };
+document.getElementById('add').onclick = () => {
+  document.getElementById('list').hidden = true;
+  document.getElementById('form').hidden = false;
+  document.querySelector('h1').textContent = 'Add __ONE__';
+};
+document.getElementById('del').onclick = () => { document.getElementById('notice').textContent = 'Items were deleted'; };
+draw();
+</script>
+</body></html>

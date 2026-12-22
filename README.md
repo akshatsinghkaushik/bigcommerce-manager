@@ -36,10 +36,14 @@ The window has three parts:
 
 - **The status bar** at the bottom shows the store, whether the agent is signed
   in, and the model in use.
-- **Actions** lists every call the agent made, with failures marked. Each entry
-  opens to show its arguments and result, and says whether it can be put back.
-- **Operations** lists what the app did on its own: downloads, installs, model
-  starts and updates, each with its progress and log.
+- **Chats** lists your chats. Each keeps its own messages and actions. Start one
+  with the plus button beside the chat title or in the list.
+- **Actions** lists every call the agent made in the current chat, with failures
+  marked. Each entry opens to show its arguments and result, and says whether it
+  can be put back.
+- **Notifications**, beside Settings, drops down what the app did on its own:
+  downloads, installs, model starts and updates, each with its progress and log.
+  Finished ones can be dismissed.
 - **Chat** is where you ask for something. The agent shows each action it takes,
   and **Live browser** mirrors the page it is working on.
 
@@ -196,7 +200,7 @@ over the DevTools protocol.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | The app says no store is configured | the store address is not saved | Settings, Store, save the address, then sign in |
-| The chat says the model server is not answering | no model is loaded | Settings, Model, choose Load model. Progress is under Operations |
+| The chat says the model server is not answering | no model is loaded | Settings, Model, choose Load model. Progress is under Notifications |
 | `Model state: not downloaded` | the model file is missing or incomplete | Settings, Model, choose Download on its row |
 | A download stops part way | the connection dropped or the app closed | choose Download again. It starts over and the old partial file is replaced |
 | Chrome is missing | Chrome or Chromium is not installed | install Chrome, or set `BC_CHROME` to the binary |

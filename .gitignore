@@ -6,3 +6,4 @@
 *.part
 app/src-tauri/bin/
 /src-tauri
+/evals/results

@@ -37,7 +37,8 @@ state and the model in use.
 
 | Pane | What it is |
 | --- | --- |
-| Activity (left) | two tabs. **Actions** is the manager's audit log for the current run, one card per action. **Operations** is what the app did on its own, with progress and a log per operation |
+| Left | two tabs. **Chats** lists the chats, newest first, with a new chat button. **Actions** is the current chat's actions, one card each |
+| Chat header | a plus button for a new chat, then **Notifications** and **Settings** |
 | Chat, during a turn | a list under the message: one line per action as it starts and ends, the model waiting between them, and the time taken |
 | Chat (centre) | the input box and the agent's replies. Its header holds the Settings button |
 | Live browser (right) | the newest frame of the browser the agent is driving, and links to the run's report, video and folder once the run has finished |
@@ -167,7 +168,21 @@ newest twenty releases and takes the first build with the right archive. There
 is no Intel Mac build, so on an Intel Mac the app uses a `llama-server` you
 install yourself.
 
-## Operations
+## Chats
+
+A chat keeps its messages, what the model was told, and the actions its turns
+made. `chats.rs` saves them to `chats.json` in the data directory. A chat is
+named after the first thing said in it, and an unused chat is reused rather than
+adding another. The model is only shown the current chat's actions as ones it
+can undo. While a turn runs, chats cannot be switched.
+
+An action is recorded as its run and its number in that run. The window reads it
+from the run's audit log, so it is still listed after the app restarts. It can
+only be reverted while its run is the current one, and its entry says so when it
+is not.
+
+## Notifications
+
 
 Anything the app does on its own is one operation: a download, an install, a
 model load, an update. `ops.rs` gives each a number, a state, the bytes seen so
@@ -176,7 +191,8 @@ far, and its own log lines.
 Every change is appended to `operations.jsonl` in the data directory. The
 window reads that file twice a second and draws what it finds, so there are no
 events to subscribe to and a missed one cannot leave the window showing the
-wrong state. The file holds the newest fifty operations. One that was still
+wrong state. A finished one can be dismissed, or all at once. Dismissals are
+remembered in the window. The file holds the newest fifty operations. One that was still
 running when the app quit shows as interrupted.
 
 When an operation ends, the window says so. A success disappears after a few
@@ -221,7 +237,7 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: eighteen checks in
+- The window in a browser, on fixed data: twenty-three checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
   the operations list, update offers, the store setup, a turn listing its
   actions, the stop button and putting an action back.
@@ -276,10 +292,9 @@ every app icon from it.
 | Token | Value | Used for |
 | --- | --- | --- |
 | `--bg` | `#121118` | the window and report background |
-| `--primary` | `#0D52FF` | filled buttons |
-| `--accent` | `#7EA6FF` | links and highlights on the dark background |
-| `--ok` | `#3FE0CC` | done and connected |
-| `--warn` | `#F5B84A` | needs attention |
+| `--primary` | `#4B3DF5` | the selected tab and filled buttons |
+| `--accent`, `--ok` | `#9D8CFF` | active, connected, done |
+| `--idle` | `#7D8194` | inactive: signed out, not loaded, not set up |
 | `--bad` | `#FF8A80` | failed |
 
 ## Releases

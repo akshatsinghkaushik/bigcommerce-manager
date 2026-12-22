@@ -5,6 +5,24 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Chats.** The left side now lists chats, and each keeps its own messages and
+  actions, so switching chat changes the action log and its count. A plus button
+  by the chat title, and one in the list, start a new chat.
+  ![Starting a chat and going back to an earlier one](docs/media/changelog/chats.gif)
+
+- **Operations are now Notifications.** They moved from the left side to a
+  dropdown beside Settings, and finished ones can be dismissed.
+  ![Reading and dismissing a notification](docs/media/changelog/notifications.gif)
+
+- **State colours.** Active, connected and done are blue-violet. Signed out, not
+  loaded and not set up are grey. Failures stay red.
+  ![The window with the state colours](docs/media/app/app-tour.gif)
+
+- **The agent checks itself on risky calls.** It cannot click to undo something,
+  revert without being asked, or click a delete or publish button before you
+  agree. It only sees the current chat's actions as ones it can undo.
+  (no visible change)
+
 ## [0.3.1] - 2026-12-22
 
 - **The store, connection and model moved to a status bar.** They sit at the

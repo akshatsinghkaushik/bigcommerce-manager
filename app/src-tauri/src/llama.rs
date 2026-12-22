@@ -69,8 +69,14 @@ pub fn server_file_name() -> String {
     if cfg!(windows) { "llama-server.exe".into() } else { "llama-server".into() }
 }
 
+/// `BCM_SERVER_PORT` moves the model server, so an evaluation run does not take
+/// the port the app is using.
+pub fn server_port() -> u16 {
+    std::env::var("BCM_SERVER_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(SERVER_PORT)
+}
+
 pub fn endpoint(path: &str) -> String {
-    format!("http://127.0.0.1:{SERVER_PORT}{path}")
+    format!("http://127.0.0.1:{}{path}", server_port())
 }
 
 /// Is a model server answering on the port, whoever started it?
@@ -122,7 +128,7 @@ impl Model {
             .arg("-m")
             .arg(model)
             .arg("--port")
-            .arg(SERVER_PORT.to_string())
+            .arg(server_port().to_string())
             .arg("--host")
             .arg("127.0.0.1")
             .arg("--jinja")
@@ -147,7 +153,7 @@ impl Model {
                 let _ = app.emit("model:log", json!({ "line": line }));
             }
         });
-        Ok(format!("started on port {SERVER_PORT}"))
+        Ok(format!("started on port {}", server_port()))
     }
 
     pub fn stop(&self) {

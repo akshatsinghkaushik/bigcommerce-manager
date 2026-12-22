@@ -16,6 +16,12 @@ pub fn sessions_root() -> PathBuf {
         .join(".local/share/bigcommerce-manager/sessions")
 }
 
+/// Every recorded action of one run.
+pub fn lines(run: &Path) -> Vec<Value> {
+    let Ok(raw) = std::fs::read_to_string(run.join("audit.jsonl")) else { return Vec::new() };
+    raw.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
 pub fn current_run() -> Option<PathBuf> {
     let mut dirs: Vec<_> = std::fs::read_dir(sessions_root())
         .ok()?

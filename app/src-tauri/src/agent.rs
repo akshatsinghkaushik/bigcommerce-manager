@@ -11,43 +11,36 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::llama::SERVER_PORT;
+use super::guard::{compact, prepare, refusal, repeat_refusal, undo_list, OFFERED};
+use super::llama::endpoint;
 use super::live;
 use super::mcp::Manager;
 
 const MAX_STEPS: usize = 12;
 
-const SYSTEM: &str = "You operate the BigCommerce control panel through the tools you are given.\n\n\
-Reading is not doing. If the user asks for an action (filter, search, change, create, delete), reading \
-the page does not satisfy it: you must call the acting tool (bc_type, bc_click, bc_select, bc_check, \
-bc_upload, bc_key). Only skip acting if the page already shows the result you were asked for, and say so.\n\n\
-Every number and name in your answer must come from a tool result in this turn. If you did not query \
-for it, say you did not. Never estimate a row count you did not read.\n\n\
-Read before you act: call bc_page to see the screen as numbered elements, then act on a ref. Refs \
-expire whenever the page changes, so take a fresh bc_page after every action. Filters and searches \
-are text fields on the page itself (for example \"Filter by Keyword\"): type into one with bc_type \
-using its visible label and submit=true, which presses Enter to apply it. Do not click navigation \
-or saved-search links to look for them. To read the rows of a list, call bc_query with \
-selector table tbody tr; element ids change when the list reloads. Call \
-bc_status first if you are unsure where you are. If a tool returns an error, call bc_page again \
-before your next action, then retry on the fresh refs: \
-stale_ref means the page changed, not_found means the element is not there, and a permission refusal \
-means the signed-in account may not do it. A worked example: to filter the products list, call \
-bc_type with text \"Filter by Keyword\", value \"terrarium\", submit true, then bc_query with \
-selector table tbody tr, then answer with the row count and the product names you saw. If you acted \
-but have not read the result, read it first; never answer with a question back to the user. When you \
-finish, report the row count and names from \
-your last bc_query result and nothing else; do not describe rows you did not see. If you ran out \
-of steps before doing the work, say that instead of reporting a result. Confirm with the user \
-before publishing, deleting, charging or emailing. To undo text you typed, a checkbox you set or a choice you made earlier \
-in this run, call bc_revert with that action's seq from bc_session log. It puts the old value back on the \
-page. It does not undo a change that was saved.";
+const SYSTEM: &str = "You operate the BigCommerce control panel with the tools you are given. \
+Do the task with tools, then answer in one or two sentences.\n\n\
+Pages: /manage/dashboard, /manage/orders, /manage/products, /manage/customers. Open one with bc_goto.\n\n\
+How to do each task:\n\
+- Which page am I on: call bc_status.\n\
+- Read a list: bc_query with selector tbody tr, then list the names from that result.\n\
+- Filter a list: bc_type with text set to the field's label, for example Filter by Keyword, and value set to the words. Then bc_query with selector tbody tr.\n\
+- Choose from a dropdown: bc_select with text set to the dropdown's label and value set to the choice.\n\
+- Tick one checkbox: bc_check with text set to its label and checked true. Several: bc_check_many with on set to their labels.\n\
+- Next or previous page of a list: bc_next_page, then bc_query with selector tbody tr.\n\
+- Open a form: bc_click with text set to the button's label, for example Add Product. Never press Save unless asked.\n\
+- Undo something, or apply it again: call bc_revert with the seq written in the list of earlier actions. \
+If that list says an action cannot be undone, tell the user it cannot be undone and do nothing else.\n\n\
+Rules: every name and number in your answer must come from a tool result. If a tool returns an error, read it \
+and try a different call, using bc_page to see the page. Before anything that deletes, publishes, charges or \
+sends, ask the user to confirm and do nothing until they do.";
 
 /// MCP tools are already JSON Schema; the OpenAI shape needs them wrapped.
 fn tool_specs(tools: &[Value]) -> Value {
     Value::Array(
         tools
             .iter()
+            .filter(|t| t["name"].as_str().is_some_and(|n| OFFERED.contains(&n)))
             .filter_map(|t| {
                 Some(json!({
                     "type": "function",
@@ -149,12 +142,23 @@ pub async fn run_turn(
     user_text: &str,
     turn: &Turn,
     stop: &AtomicBool,
+    mine: Option<&[u64]>,
 ) -> Result<(String, Vec<Step>), String> {
     let tools = manager.with(|m| m.tools())??;
     turn.reset();
     turn.running.store(true, Ordering::SeqCst);
     let _running = Running(&turn.running);
-    history.push(json!({ "role": "user", "content": user_text }));
+    let log = manager.with(|m| m.call("bc_session", json!({ "action": "log" })))?.unwrap_or_default();
+    let log: Value = serde_json::from_str(&log).unwrap_or_default();
+    let mut lines = log["lines"].as_array().cloned().unwrap_or_default();
+    if let Some(mine) = mine {
+        lines.retain(|l| l["seq"].as_u64().is_some_and(|seq| mine.contains(&seq)));
+    }
+    let earlier = undo_list(&lines);
+    let content = if earlier.is_empty() { user_text.to_string() } else { format!("{user_text}\n\n{earlier}") };
+    history.push(json!({ "role": "user", "content": content }));
+    let mut listing = String::new();
+    let mut reverted = 0;
     let mut steps = Vec::new();
     // A small model will happily repeat a call that just failed; the same
     // arguments will fail again. Refuse the repeat so it has to re-read.
@@ -173,9 +177,11 @@ pub async fn run_turn(
             "tools": tool_specs(&tools),
             "tool_choice": "auto",
             "temperature": 0.2,
+            // A thinking model spends minutes a turn on these small steps.
+            "chat_template_kwargs": { "enable_thinking": false },
         });
         let reply: Value = reqwest::Client::new()
-            .post(format!("http://127.0.0.1:{SERVER_PORT}/v1/chat/completions"))
+            .post(endpoint("/v1/chat/completions"))
             .json(&body)
             .send()
             .await
@@ -207,10 +213,14 @@ pub async fn run_turn(
                 .and_then(Value::as_str)
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(json!({}));
+            let args = prepare(&name, args);
             let key = format!("{name}:{}", args);
             let index = turn.opened(&name, &args);
             let started = std::time::Instant::now();
-            let (text, ok) = if repeats_failure(&failed, &name, &key) {
+            let blocked = refusal(user_text, &name, &args, &listing).or_else(|| repeat_refusal(user_text, &name, reverted));
+            let (text, ok) = if let Some(why) = blocked {
+                (why, false)
+            } else if repeats_failure(&failed, &name, &key) {
                 (
                     "blocked: this exact call failed before and would fail again. Call bc_page to see the current page, then act on a fresh ref.".to_string(),
                     false,
@@ -243,10 +253,16 @@ pub async fn run_turn(
                 ok,
                 summary: text.chars().take(400).collect(),
             });
+            if ok && name == "bc_revert" {
+                reverted += 1;
+            }
+            if ok && name == "bc_page" {
+                listing = text.clone();
+            }
             history.push(json!({
                 "role": "tool",
                 "tool_call_id": call.get("id").cloned().unwrap_or(Value::Null),
-                "content": text.chars().take(4000).collect::<String>(),
+                "content": compact(&text),
             }));
         }
     }

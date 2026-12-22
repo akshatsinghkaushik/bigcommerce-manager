@@ -19,6 +19,15 @@ const mockLines = () => [
   ...mock.extra,
 ];
 
+const mockChats = [{ id: 1, title: 'Show me the products', messages: [{ who: 'user', text: 'Show me the products' }, { who: 'agent', text: 'Here they are.' }], actions: [1, 2, 3, 4, 5] }];
+let mockActive = 1;
+
+const mockSummary = () => ({
+  active: mockActive,
+  chats: mockChats.map((c) => ({ id: c.id, title: c.title, actions: c.actions.length })),
+  messages: JSON.parse(JSON.stringify(mockChats.find((c) => c.id === mockActive).messages)),
+});
+
 const CALLS = [
   { tool: 'bc_goto', args: { path: '/manage/products' }, summary: 'went to products', ms: 900 },
   { tool: 'bc_type', args: { text: 'Filter by Keyword', value: 'terrarium', submit: false }, summary: 'typed into "Filter by Keyword"', ms: 1600 },
@@ -77,11 +86,32 @@ const mockInvoke = async (name, args = {}) => {
     };
   }
   if (name === 'live_state') return mockLive();
+  if (name === 'chats_list') return mockSummary();
+  if (name === 'chat_create') {
+    const empty = mockChats.find((c) => !c.messages.length && !c.actions.length);
+    if (empty) mockActive = empty.id;
+    else {
+      mockActive = mockChats.length + 1;
+      mockChats.unshift({ id: mockActive, title: 'New chat', messages: [], actions: [] });
+    }
+    return mockSummary();
+  }
+  if (name === 'chat_select') { mockActive = args.id; return mockSummary(); }
+  if (name === 'chat_actions') {
+    const mine = [...mockChats.find((c) => c.id === mockActive).actions];
+    const lines = mockLines().filter((line) => {
+      const takes = mine.includes(line.seq) || mine.includes(line.reverts);
+      if (takes && !mine.includes(line.seq)) mine.push(line.seq);
+      return takes;
+    });
+    return { lines: lines.map((line) => ({ ...line, run: mockLive().dir })), run: mockLive().dir };
+  }
   if (name === 'mcp_tools') return [{ name: 'bc_type', title: 'Type into a field' }, { name: 'bc_query', title: 'Read a table' }, { name: 'bc_click', title: 'Click' }, { name: 'bc_page', title: 'Read the page' }];
   if (name === 'turn_state') return JSON.parse(JSON.stringify(mock.turn || { running: false, thinking: false, calls: [], stopping: false }));
   if (name === 'agent_cancel') { mock.turn = { ...mock.turn, stopping: true }; return null; }
-  if (name === 'mcp_call') {
+  if (name === 'chat_revert') {
     const seq = 6 + mock.extra.length;
+    args = { args };
     const target = mockLines().find((line) => line.seq === args.args.seq);
     const undo = target?.undo ? { ...target.undo, before: target.undo.after, after: target.undo.before } : undefined;
     const call = { seq, at: '2026-12-22T10:05:00Z', tool: 'revert', args: args.args, ok: true, reverts: args.args.seq, summary: `put back what action ${args.args.seq} changed`, url: target?.url, undo };
@@ -99,6 +129,9 @@ const mockInvoke = async (name, args = {}) => {
   if (name === 'artifacts') return { dir: mockLive().dir, reportHtml: '/run/report.html', reportMd: '/run/report.md', video: '/run/video.mp4' };
   if (name === 'model_status_command') return mockStatus();
   if (name === 'agent_message') {
+    const chat = mockChats.find((c) => c.id === mockActive);
+    if (chat.title === 'New chat') chat.title = args.text;
+    chat.messages.push({ who: 'user', text: args.text });
     mock.turn = { running: true, thinking: true, calls: [], stopping: false };
     const done = new Promise((resolve) => {
       let index = 0;
@@ -133,6 +166,8 @@ const mockInvoke = async (name, args = {}) => {
       setTimeout(next, 900);
     });
     const steps = await done;
+    chat.actions.push(...mock.extra.filter((line) => line.tool !== 'revert').slice(-steps.length).map((line) => line.seq));
+    chat.messages.push({ who: 'agent', text: 'Filtered the products list to "terrarium": two products remain.' });
     return {
       reply: 'Filtered the products list to "terrarium": two products remain, Orbit Terrarium - Small and Orbit Terrarium - Large.',
       summary: `${steps.length} actions, 0 failed`,
@@ -267,10 +302,6 @@ function report(error, what) {
 
 // ---------------------------------------------------------------- actions
 
-function renderSteps(steps) {
-  audit.renderSteps(steps);
-}
-
 function renderArtifacts(artifacts) {
   const bar = $('artifacts');
   bar.replaceChildren();
@@ -289,7 +320,6 @@ function renderLive(live) {
     $('frame').src = live.frame;
     $('frame').classList.add('on');
   }
-  if (live.steps) renderSteps(live.steps);
   if (live.dir && live.dir !== state.run) {
     state.run = live.dir;
     invoke('artifacts').then(renderArtifacts).catch(() => {});
@@ -306,11 +336,75 @@ function say(who, textValue, extraClass = '') {
   return body;
 }
 
+async function refreshActions() {
+  try {
+    const { lines, run } = await invoke('chat_actions');
+    audit.run = run;
+    audit.renderSteps(lines);
+  } catch (error) {
+    console.error(error);
+  }
+}
+
 async function refresh() {
   try {
     renderLive(await invoke('live_state'));
   } catch (error) {
     console.error(error);
+  }
+  await refreshActions();
+}
+
+// ---------------------------------------------------------------- chats
+
+const NEW_CHAT_PLUS = ['new-chat', 'new-chat-in-list'];
+
+function greeting() {
+  if (state.signedIn) return 'Connected to your store. Ask me to do something in the control panel, and I will show every action I take under Actions and in the live view.';
+  return state.store
+    ? 'Your store is saved, but the agent is signed out of it. Open Settings, choose Store, and sign in once.'
+    : 'No store is set up yet. Open Settings, save your store address and sign in once.';
+}
+
+function renderChatList(summary) {
+  const list = $('chat-list');
+  list.replaceChildren();
+  for (const chat of summary.chats) {
+    const item = el('li');
+    const open = button('', 'chat-item', () => switchChat('chat_select', { id: chat.id }));
+    open.append(el('span', 'chat-name', chat.title));
+    open.append(el('span', 'chat-count', chat.actions ? `${chat.actions} action${chat.actions === 1 ? '' : 's'}` : 'No actions'));
+    open.setAttribute('aria-current', String(chat.id === summary.active));
+    open.disabled = state.busy;
+    item.append(open);
+    list.append(item);
+  }
+  for (const id of NEW_CHAT_PLUS) $(id).disabled = state.busy;
+}
+
+function renderChat(summary) {
+  renderChatList(summary);
+  $('messages').replaceChildren();
+  $('chat-summary').textContent = '';
+  for (const message of summary.messages) say(message.who, message.text);
+  if (!summary.messages.length) say('agent', greeting());
+}
+
+async function refreshChatList() {
+  try {
+    renderChatList(await invoke('chats_list'));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+async function switchChat(command, args) {
+  if (state.busy) return;
+  try {
+    renderChat(await invoke(command, args));
+    await refreshActions();
+  } catch (error) {
+    report(error, 'Opening the chat');
   }
 }
 
@@ -327,12 +421,20 @@ async function send(event) {
   say('user', typed);
   state.busy = true;
   setSendButton(false);
-  const block = audit.beginTurn();
+  let before = 0;
+  try {
+    const live = await invoke('live_state');
+    before = Math.max(0, ...(live.steps || []).map((line) => line.seq || 0));
+  } catch (error) {
+    console.error(error);
+  }
+  const block = audit.beginTurn(before);
   audit.turn = block;
+  refreshChatList();
   try {
     const result = await invoke('agent_message', { text: typed });
     await audit.endTurn(block, result);
-    const body = say('agent', result.reply || '(no reply)');
+    say('agent', result.reply || '(no reply)');
     $('chat-summary').textContent = result.summary || '';
     renderLive(result.live);
   } catch (error) {
@@ -341,6 +443,8 @@ async function send(event) {
   } finally {
     state.busy = false;
     setSendButton(false);
+    await refreshActions();
+    await refreshChatList();
     input.focus();
   }
 }
@@ -391,9 +495,8 @@ function takeOp(op) {
 function announce(op) {
   const show = () => {
     $('settings').close();
-    showTab('tab-ops');
     state.ops.get(op.id).expanded = true;
-    renderOps();
+    openNotifications(true);
   };
   if (op.state === 'done') {
     toast({ what: op.title, why: op.message || 'Finished.', ttl: 6000, actions: [['Show', show]] });
@@ -415,10 +518,38 @@ function opMeta(op, speed) {
   return parts.join('  |  ');
 }
 
+const DISMISSED = 'bcm-dismissed';
+
+function dismissed() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(DISMISSED) || '[]'));
+  } catch {
+    return new Set(state.dismissed);
+  }
+}
+
+function dismiss(ids) {
+  const all = [...dismissed(), ...ids].slice(-200);
+  state.dismissed = all;
+  try {
+    localStorage.setItem(DISMISSED, JSON.stringify(all));
+  } catch (error) {
+    console.error(error);
+  }
+  renderOps();
+}
+
+function openNotifications(open) {
+  $('notifications').hidden = !open;
+  $('notifications-btn').setAttribute('aria-expanded', String(open));
+  if (open) renderOps();
+}
+
 function renderOps() {
   const list = $('ops');
   list.replaceChildren();
-  const entries = [...state.ops.values()].sort((a, b) => b.op.id - a.op.id);
+  const gone = dismissed();
+  const entries = [...state.ops.values()].filter(({ op }) => op.state === 'running' || !gone.has(op.id)).sort((a, b) => b.op.id - a.op.id);
   let running = 0;
   for (const entry of entries.slice(0, 60)) {
     const { op } = entry;
@@ -428,6 +559,11 @@ function renderOps() {
     const head = el('div', 'op-head');
     head.append(el('span', 'op-title', op.title));
     head.append(el('span', 'op-state', OP_STATE[op.state] || op.state));
+    if (op.state !== 'running') {
+      const close = button('Dismiss', 'log-toggle', () => dismiss([op.id]));
+      close.setAttribute('aria-label', `Dismiss ${op.title}`);
+      head.append(close);
+    }
     card.append(head);
     if (op.state === 'running' || op.total) {
       const bar = el('progress');
@@ -461,7 +597,9 @@ function renderOps() {
     list.append(card);
   }
   $('ops-empty').hidden = entries.length > 0;
-  $('ops-active').textContent = running ? String(running) : '';
+  $('ops-active').textContent = entries.length ? String(entries.length) : '';
+  $('ops-active').classList.toggle('busy', running > 0);
+  $('dismiss-all').disabled = entries.length === running;
 }
 
 async function pollOps() {
@@ -506,7 +644,7 @@ function wireTabs(tabs, onShow) {
   return (name) => show(tabs.findIndex((tab) => tab.id === name));
 }
 
-const showTab = wireTabs([$('tab-actions'), $('tab-ops')]);
+wireTabs([$('tab-chats'), $('tab-actions')]);
 
 // ---------------------------------------------------------------- model
 
@@ -863,6 +1001,18 @@ const showSettingsTab = wireTabs([$('stab-store'), $('stab-model'), $('stab-upda
 // ---------------------------------------------------------------- wiring
 
 $('settings-btn').addEventListener('click', () => openSettings());
+for (const id of NEW_CHAT_PLUS) $(id).addEventListener('click', () => switchChat('chat_create'));
+$('notifications-btn').addEventListener('click', () => openNotifications($('notifications').hidden));
+$('dismiss-all').addEventListener('click', () => dismiss([...state.ops.values()].filter(({ op }) => op.state !== 'running').map(({ op }) => op.id)));
+document.addEventListener('click', (event) => {
+  if (!event.target.isConnected || event.target.closest('.dropdown, .toast')) return;
+  openNotifications(false);
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || $('notifications').hidden) return;
+  openNotifications(false);
+  $('notifications-btn').focus();
+});
 $('store-save').addEventListener('click', saveStore);
 $('store-input').addEventListener('keydown', (event) => {
   if (event.key === 'Enter') saveStore();
@@ -900,11 +1050,7 @@ async function boot() {
     setStore(info.store);
     setConnection(info.signedIn);
     renderLive(info.live);
-    say('agent', state.signedIn
-      ? 'Connected to your store. Ask me to do something in the control panel, and I will show every action I take under Actions and in the live view.'
-      : state.store
-        ? 'Your store is saved, but the agent is signed out of it. Open Settings, choose Store, and sign in once.'
-        : 'No store is set up yet. Open Settings, save your store address and sign in once.');
+    renderChat(await invoke('chats_list'));
   } catch (error) {
     say('agent', `Could not start the manager: ${text(error)}`, 'error');
   }

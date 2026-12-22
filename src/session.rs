@@ -562,8 +562,13 @@ pub struct Pointer {
     pub started_ms: u64,
 }
 
+/// Where the current run is remembered. A run kept under `BC_SESSIONS_ROOT`
+/// remembers itself there, so tests never take over a person's current run.
 fn pointer_path() -> PathBuf {
-    config::home().join(".local/state/bigcommerce-manager/current.json")
+    match std::env::var_os("BC_SESSIONS_ROOT") {
+        Some(root) => PathBuf::from(root).join("current.json"),
+        None => config::home().join(".local/state/bigcommerce-manager/current.json"),
+    }
 }
 
 pub fn read_pointer() -> Option<Pointer> {

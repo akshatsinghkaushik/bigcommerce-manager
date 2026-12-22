@@ -109,10 +109,10 @@ test('a failed operation is announced and its log can be opened', async () => {
   await page.waitForFunction(() => document.querySelector('.toast.error') !== null);
   assert.match(await page.locator('.toast.error .what').textContent(), /did not finish/);
   await page.click('.toast.error .actions button:first-child');
-  assert.equal(await page.locator('#panel-ops').isVisible(), true);
-  assert.match(await page.locator('#panel-ops .op-message').first().textContent(), /unpacking exited with 2/);
+  assert.equal(await page.locator('#notifications').isVisible(), true);
+  assert.match(await page.locator('#notifications .op-message').first().textContent(), /unpacking exited with 2/);
   assert.equal(await page.locator('#settings').evaluate((dialog) => dialog.open), false);
-  assert.equal(await page.locator('#panel-ops .op-log').first().isVisible(), true);
+  assert.equal(await page.locator('#notifications .op-log').first().isVisible(), true);
 });
 
 test('a model download shows its progress in the row and ends as done', async () => {
@@ -237,7 +237,7 @@ test('the window uses the dark logo and its colours', async () => {
   assert.equal(await page.locator('#titlebar img.logo').evaluate((img) => img.complete && img.naturalWidth > 0), true);
   const colour = (selector, property) => page.locator(selector).first().evaluate((node, name) => getComputedStyle(node)[name], property);
   assert.equal(await colour('body', 'backgroundColor'), 'rgb(18, 17, 24)');
-  assert.equal(await colour('#send', 'backgroundColor'), 'rgb(13, 82, 255)');
+  assert.equal(await colour('#send', 'backgroundColor'), 'rgb(75, 61, 245)');
   assert.equal(await colour('#send', 'color'), 'rgb(255, 255, 255)');
 });
 
@@ -250,4 +250,71 @@ test('the store, connection and model sit in a status bar at the bottom, as plai
   assert.deepEqual([...new Set(borders)], ['0px']);
   const bar = await page.locator('#statusbar').boundingBox();
   assert.equal(Math.round(bar.y + bar.height), 840);
+});
+
+const actionCards = () => page.locator('#steps .step').count();
+
+test('the left pane lists chats, and a chat shows only its own actions', async () => {
+  await openActions();
+  assert.equal(await actionCards(), 5);
+  await page.click('#new-chat');
+  await page.waitForFunction(() => document.querySelectorAll('#steps .step').length === 0);
+  assert.equal(await page.locator('#counts').textContent(), '');
+  assert.equal(await page.locator('#chat-list li').count(), 2);
+  await page.click('#tab-chats');
+  await page.click('#chat-list li:nth-child(2) button');
+  await page.waitForFunction(() => document.querySelectorAll('#steps .step').length === 5);
+  assert.match(await page.locator('#messages').textContent(), /Show me the products/);
+});
+
+test('the chat list has its own new chat button, and an unused chat is not doubled', async () => {
+  await openActions();
+  await page.click('#tab-chats');
+  await page.click('#new-chat-in-list');
+  await page.click('#new-chat-in-list');
+  await page.waitForFunction(() => document.querySelectorAll('#chat-list li').length === 2);
+  assert.equal(await page.locator('#chat-list li:first-child button').getAttribute('aria-current'), 'true');
+  assert.match(await page.locator('#messages').textContent(), /Connected to your store/);
+});
+
+test('a sent message names the chat and gives it the actions of that turn', async () => {
+  await openActions();
+  await page.click('#new-chat');
+  await page.fill('#input', 'Filter the products list to terrarium.');
+  await page.click('#send');
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Stop');
+  assert.equal(await page.locator('#new-chat').isDisabled(), true);
+  await page.waitForFunction(() => document.querySelectorAll('#steps .step').length === 3, null, { timeout: 15000 });
+  await page.click('#tab-chats');
+  assert.match(await page.locator('#chat-list li:first-child').textContent(), /Filter the products list to terrarium\.\s*3 actions/);
+});
+
+test('notifications drop down beside settings and can be dismissed', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-deps');
+  await page.click('#deps li.missing button');
+  await page.waitForFunction(() => document.querySelector('.toast.error') !== null, null, { timeout: 8000 });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#notifications').isVisible(), false);
+  await page.click('#notifications-btn');
+  assert.equal(await page.locator('#notifications').isVisible(), true);
+  assert.equal(await page.locator('#ops .op').count(), 1);
+  await page.click('#ops .op button[aria-label^="Dismiss"]');
+  assert.equal(await page.locator('#ops .op').count(), 0);
+  assert.equal(await page.locator('#ops-empty').isVisible(), true);
+  assert.equal(await page.locator('#ops-active').textContent(), '');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#notifications').isVisible(), false);
+});
+
+test('active states are blue-violet and inactive ones grey', async () => {
+  await page.goto(`${URL}&signedout=1`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Signed out');
+  const colour = (selector, name) => page.locator(selector).first().evaluate((node, property) => getComputedStyle(node)[property], name);
+  assert.equal(await colour('#bridge', 'color'), 'rgb(125, 129, 148)');
+  await open();
+  await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
+  assert.equal(await colour('#bridge', 'color'), 'rgb(157, 140, 255)');
+  assert.equal(await colour('#send', 'backgroundColor'), 'rgb(75, 61, 245)');
 });

@@ -46,6 +46,8 @@ part of the change. Do them before you report the work as done.
 | `src/ops.rs` | the operations (goto, page, click, type, upload, query...) with audit |
 | `src/mcp.rs` | the 25 tools and two resources |
 | `app/src/audit.js` | the action trail in the window, and putting an action back |
+| `app/src-tauri/src/chats.rs` | the chats and which actions belong to each |
+| `app/src-tauri/src/guard.rs` | rules that stop a small model getting a task wrong |
 | `tests/revert_live.rs` | putting actions back on the signed-in store, over MCP in one process |
 | `src/session.rs` | audit.jsonl, screenshots, frames, report.html/md, video.mp4 |
 | `src/inventory.rs`, `src/changelog.rs` | the page crawler and the docs changelog watcher |
@@ -156,6 +158,10 @@ process: see `tests/revert_live.rs`.
   `src/session.rs`. Change both together. Everything is dark.
 - **The window title bar has no buttons.** It is the drag region. Actions
   belong in a pane or in Settings.
+- **Active is blue-violet, inactive is grey, failed is red.** Use `--accent`,
+  `--idle` and `--bad`.
+- **Actions belong to a chat.** `chats.json` keeps run and number. A revert from
+  the window goes through `chat_revert`, so it is counted for the chat.
 - **State goes in the status bar** at the bottom, as plain text: no pills,
   borders or buttons.
 - **A value action records what it replaced.** The handler puts `__undo` in its
@@ -239,7 +245,7 @@ the table at the top of this file. The owner of each fact is in
 4. regenerate anything generated (`knowledge/`, `docs/features/`, the matrix),
    never edited directly;
 5. an ADR in `docs/decisions/` only when you chose between approaches;
-6. `python3 scripts/check-docss.py`, then fix what it reports;
+6. `python3 scripts/check-docs.py`, then fix what it reports;
 7. one changelog entry per change, with its explanation and its GIF, as in
    `docs/agents/skills/changelog-and-gifs.md`.
 

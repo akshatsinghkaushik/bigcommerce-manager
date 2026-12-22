@@ -4,7 +4,9 @@
 //! uses, so the app adds a face rather than a second implementation.
 
 pub mod agent;
+pub mod chats;
 pub mod deps;
+pub mod guard;
 pub mod llama;
 pub mod live;
 pub mod mcp;
@@ -22,7 +24,7 @@ struct App {
     manager: mcp::Manager,
     model: llama::Model,
     models: models::Store,
-    history: Mutex<Vec<Value>>,
+    chats: Mutex<chats::Chats>,
     ops: ops::Ops,
     turn: agent::Turn,
     stop: std::sync::atomic::AtomicBool,
@@ -115,13 +117,52 @@ fn mcp_call(name: String, args: Option<Value>, state: State<'_, App>) -> Value {
     }
 }
 
+fn with_chats<R>(state: &App, change: impl FnOnce(&mut chats::Chats) -> R) -> Result<R, String> {
+    let mut chats = state.chats.lock().map_err(|e| e.to_string())?;
+    let result = change(&mut chats);
+    chats.save(&llama::data_dir())?;
+    Ok(result)
+}
+
+/// The run the manager is recording into and the number of its last action.
+fn recorded(state: &App) -> (String, u64) {
+    let log = state.manager.with(|m| m.call("bc_session", json!({ "action": "log" })));
+    let log: Value = log.ok().and_then(Result::ok).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let run = log["dir"].as_str().unwrap_or("").to_string();
+    let last = log["lines"].as_array().and_then(|l| l.last()).and_then(|l| l["seq"].as_u64()).unwrap_or(0);
+    (run, last)
+}
+
 #[tauri::command]
 async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, String> {
-    let mut history = state.history.lock().map_err(|e| e.to_string())?.clone();
+    let (chat, mut history) = with_chats(&state, |chats| {
+        let id = chats.active_id();
+        chats.say(id, "user", &text);
+        (id, chats.active().history.clone())
+    })?;
+    let (run_before, last_before) = recorded(&state);
+    let mine: Vec<u64> = with_chats(&state, |chats| {
+        chats.active().actions.iter().filter(|a| a.run == run_before).map(|a| a.seq).collect()
+    })?;
     state.stop.store(false, std::sync::atomic::Ordering::SeqCst);
-    let (reply, steps) =
-        agent::run_turn(&state.manager, &mut history, &text, &state.turn, &state.stop).await?;
-    *state.history.lock().map_err(|e| e.to_string())? = history;
+    let result = agent::run_turn(&state.manager, &mut history, &text, &state.turn, &state.stop, Some(&mine)).await;
+
+    let (run, last) = recorded(&state);
+    let first = if run == run_before { last_before + 1 } else { 1 };
+    let reply = match &result {
+        Ok((reply, _)) => reply.clone(),
+        Err(error) => format!("That failed: {error}"),
+    };
+    with_chats(&state, |chats| {
+        chats.say(chat, "agent", &reply);
+        if let Some(chat) = chats.get_mut(chat) {
+            chat.history = history;
+            if !run.is_empty() {
+                chat.actions.extend((first..=last).map(|seq| chats::ActionRef { run: run.clone(), seq }));
+            }
+        }
+    })?;
+    let (reply, steps) = result?;
     Ok(json!({
         "reply": reply,
         "summary": agent::describe(&steps),
@@ -130,6 +171,53 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
         })).collect::<Vec<_>>(),
         "live": live::state(),
     }))
+}
+
+#[tauri::command]
+fn chats_list(state: State<'_, App>) -> Result<Value, String> {
+    with_chats(&state, |chats| chats.summary())
+}
+
+#[tauri::command]
+fn chat_create(state: State<'_, App>) -> Result<Value, String> {
+    with_chats(&state, |chats| {
+        chats.create();
+        chats.summary()
+    })
+}
+
+#[tauri::command]
+fn chat_select(id: u64, state: State<'_, App>) -> Result<Value, String> {
+    with_chats(&state, |chats| chats.select(id).map(|()| chats.summary()))?
+}
+
+/// The current chat's actions, and the run that can still be reverted.
+#[tauri::command]
+fn chat_actions(state: State<'_, App>) -> Result<Value, String> {
+    let actions = with_chats(&state, |chats| chats.active().actions.clone())?;
+    let lines = chats::lines_of(&actions, |run| live::lines(std::path::Path::new(run)));
+    let (run, _) = recorded(&state);
+    Ok(json!({ "lines": lines, "run": run }))
+}
+
+/// Revert one action of the current chat, and count the revert as that chat's.
+#[tauri::command]
+fn chat_revert(seq: u64, state: State<'_, App>) -> Result<Value, String> {
+    let (run_before, last_before) = recorded(&state);
+    let answer = state.manager.with(|m| m.call("bc_revert", json!({ "seq": seq })))?;
+    let (run, last) = recorded(&state);
+    if run == run_before {
+        with_chats(&state, |chats| {
+            let id = chats.active_id();
+            if let Some(chat) = chats.get_mut(id) {
+                chat.actions.extend((last_before + 1..=last).map(|seq| chats::ActionRef { run: run.clone(), seq }));
+            }
+        })?;
+    }
+    Ok(match answer {
+        Ok(text) => json!({ "ok": true, "text": text }),
+        Err(text) => json!({ "ok": false, "text": text }),
+    })
 }
 
 #[tauri::command]
@@ -313,19 +401,13 @@ fn open_path(path: String) -> Result<(), String> {
     std::process::Command::new(open.0).args(open.1).spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-fn reset_agent(state: State<'_, App>) -> Result<(), String> {
-    state.history.lock().map_err(|e| e.to_string())?.clear();
-    Ok(())
-}
-
 fn new_app(handle: AppHandle) -> App {
     let root = llama::data_dir();
     App {
         manager: mcp::Manager::new(mcp::manager_binary()),
         model: llama::Model::new(handle.clone()),
         models: models::Store::new(llama::data_dir()),
-        history: Mutex::new(Vec::new()),
+        chats: Mutex::new(chats::Chats::load(&llama::data_dir())),
         turn: agent::Turn::default(),
         stop: std::sync::atomic::AtomicBool::new(false),
         ops: ops::Ops::new(move |op| {
@@ -376,7 +458,11 @@ fn main() {
             update_install,
             ops_history,
             open_path,
-            reset_agent,
+            chats_list,
+            chat_create,
+            chat_select,
+            chat_actions,
+            chat_revert,
         ])
         .run(tauri::generate_context!())
         .expect("the app window failed to start");

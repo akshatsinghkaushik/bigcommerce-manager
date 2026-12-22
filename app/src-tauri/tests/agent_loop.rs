@@ -24,7 +24,7 @@ async fn the_model_uses_the_tools() {
     }
     let manager = mcp::Manager::new(manager_binary());
     let mut history = Vec::new();
-    let (reply, steps) = agent::run_turn(&manager, &mut history, "Where am I? Use bc_status and tell me the store and section.", &agent::Turn::default(), &std::sync::atomic::AtomicBool::new(false))
+    let (reply, steps) = agent::run_turn(&manager, &mut history, "Where am I? Use bc_status and tell me the store and section.", &agent::Turn::default(), &std::sync::atomic::AtomicBool::new(false), None)
         .await
         .expect("the turn should complete");
     assert!(!steps.is_empty(), "the model should have called at least one tool");
@@ -62,6 +62,7 @@ async fn the_model_completes_a_multi_step_action() {
         "Go to the products list, set the keyword filter to terrarium, apply it, and tell me which products remain. Do not change any product.",
         &agent::Turn::default(),
         &std::sync::atomic::AtomicBool::new(false),
+        None,
     )
     .await
     .expect("the turn should complete");
@@ -125,6 +126,7 @@ async fn the_model_reads_another_section() {
         "Open the customers list and tell me what the page is called.",
         &agent::Turn::default(),
         &std::sync::atomic::AtomicBool::new(false),
+        None,
     )
     .await
     .expect("the turn should complete");
@@ -160,6 +162,7 @@ async fn the_model_finds_an_earlier_action_and_puts_it_back() {
         "An earlier action of this run typed \"zz-put-back-probe\" into the keyword filter. Find that action in bc_session log and put it back with bc_revert, then read the page and say whether the filter is empty now.",
         &agent::Turn::default(),
         &std::sync::atomic::AtomicBool::new(false),
+        None,
     )
     .await
     .expect("the turn should complete");

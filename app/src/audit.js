@@ -46,6 +46,7 @@ export class Audit {
     this.lines = [];
     this.turn = null;
     this.open = new Set();
+    this.run = '';
     this.drawn = '';
   }
 
@@ -105,7 +106,7 @@ export class Audit {
   renderSteps(lines) {
     this.lines = lines || [];
     const list = document.getElementById('steps');
-    const signature = `${this.isBusy()}|${this.lines.map((line) => `${line.seq}:${line.ok}:${line.reverts ?? ''}`).join(',')}`;
+    const signature = `${this.isBusy()}|${this.run}|${this.lines.map((line) => `${line.run}:${line.seq}:${line.ok}:${line.reverts ?? ''}`).join(',')}`;
     if (signature === this.drawn) return;
     this.drawn = signature;
     list.replaceChildren();
@@ -210,12 +211,14 @@ export class Audit {
     const button = el('button', undone ? '' : 'quiet', undone ? 'Apply again' : 'Revert');
     button.type = 'button';
     button.setAttribute('aria-label', `${undone ? 'Apply again' : 'Revert'} action #${target}`);
-    button.disabled = this.isBusy();
-    if (button.disabled) button.title = 'Wait until the agent has finished';
+    const earlier = Boolean(line.run && this.run && line.run !== this.run);
+    button.disabled = this.isBusy() || earlier;
+    if (this.isBusy()) button.title = 'Wait until the agent has finished';
     button.onclick = () => this.revert(head, line);
     const row = el('div', 'row');
     row.append(status, button);
     area.append(row);
+    if (earlier) area.append(el('p', 'step-note', 'From an earlier run, so it can no longer be reverted here.'));
     return area;
   }
 
@@ -230,7 +233,7 @@ export class Audit {
       if (!ok) return;
     }
     try {
-      const result = await this.invoke('mcp_call', { name: 'bc_revert', args: { seq } });
+      const result = await this.invoke('chat_revert', { seq });
       const body = JSON.parse(result.text || '{}');
       if (result.ok) {
         this.notify({ what: body.summary ? `Put back: ${short(body.summary, 110)}` : 'Put back', ttl: 6000 });
@@ -271,15 +274,14 @@ export class Audit {
   // ------------------------------------------------------------ a live turn
 
   /// Open the block that lists what the agent does for one message.
-  beginTurn() {
+  beginTurn(before) {
     const block = el('div', 'turn');
     const list = el('ol', 'turn-list');
     const foot = el('p', 'turn-foot');
     block.append(list, foot);
     document.getElementById('messages').append(block);
     this.scroll();
-    const last = this.lines.filter((line) => line.seq).pop();
-    return { block, list, foot, before: last ? last.seq : 0, started: Date.now() };
+    return { block, list, foot, before, started: Date.now() };
   }
 
   scroll() {
@@ -329,8 +331,7 @@ export class Audit {
     } catch (error) {
       live = null;
     }
-    this.lines = (live && live.steps) || this.lines;
-    const recorded = this.lines.filter((line) => line.seq > block.before);
+    const recorded = ((live && live.steps) || []).filter((line) => line.seq > block.before).map((line) => ({ ...line, run: live.dir }));
     const used = new Set();
     block.list.replaceChildren();
     for (const step of result.steps) {
