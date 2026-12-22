@@ -10,10 +10,6 @@
     <header id="titlebar">
       <img class="logo" src="/logo.svg" alt="" />
       <h1 class="brand">BigCommerce Manager</h1>
-      <span id="store" class="chip"></span>
-      <span id="bridge" class="chip">connecting</span>
-      <span class="spacer"></span>
-      <span id="model-chip" class="chip"></span>
     </header>
     <main>
       <aside id="activity" class="pane" aria-label="Activity">
@@ -63,6 +59,12 @@
         <div id="artifacts" class="artifacts muted"></div>
       </section>
     </main>
+    <footer id="statusbar">
+      <span id="store" class="status"></span>
+      <span id="bridge" class="status">connecting</span>
+      <span class="spacer"></span>
+      <span id="model-chip" class="status"></span>
+    </footer>
     <div id="toasts" class="toasts" aria-live="polite"></div>
     <dialog id="settings" class="sheet" aria-labelledby="settings-title">
       <h2 id="settings-title">Settings</h2>

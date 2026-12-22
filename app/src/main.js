@@ -522,7 +522,7 @@ const modelState = (status) => {
 function renderModelChip(model) {
   const chip = $('model-chip');
   chip.textContent = `${model.name}, ${model.label}`;
-  chip.className = `chip ${model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' ? 'warn' : 'ready'}`;
+  chip.className = `status ${model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' ? 'warn' : 'ready'}`;
 }
 
 function renderNotice(model) {
@@ -773,7 +773,7 @@ function setConnection(signedIn) {
   state.signedIn = Boolean(state.store && signedIn);
   const chip = $('bridge');
   chip.textContent = state.signedIn ? 'Connected' : state.store ? 'Signed out' : 'Not set up';
-  chip.className = `chip ${state.signedIn ? 'good' : 'warn'}`;
+  chip.className = `status ${state.signedIn ? 'good' : 'warn'}`;
   if (state.model) renderNotice(modelState(state.model));
 }
 

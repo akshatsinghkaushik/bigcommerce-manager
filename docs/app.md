@@ -30,9 +30,10 @@ npm run tauri dev      # or: npm run tauri build
 
 ![The app: actions, chat, live browser](../docs/media/app/app-tour.gif)
 
-The window has a title bar and three panes. The title bar holds the app name,
-the store, the connection state and the model in use. It holds no buttons, and
-dragging it moves the window.
+The window has a title bar, three panes and a status bar. The title bar holds
+the logo and the app name, holds no buttons, and dragging it moves the window.
+The status bar at the bottom shows, as plain text, the store, the connection
+state and the model in use.
 
 | Pane | What it is |
 | --- | --- |
@@ -67,7 +68,7 @@ Store until a store is saved, then Model.
 
 | Section | What it holds |
 | --- | --- |
-| Store | the store address, and the one-time sign-in. The app cannot sign in for you. On start the app opens the control panel and asks `bc_login` whether it is signed in, and the header shows `Connected`, `Signed out` or `Not set up` |
+| Store | the store address, and the one-time sign-in. The app cannot sign in for you. On start the app opens the control panel and asks `bc_login` whether it is signed in, and the status bar shows `Connected`, `Signed out` or `Not set up` |
 | Model | the model in use, the list of models to choose from, and the model server |
 | Updates | the installed version, a check against the latest release, and the install |
 | Dependencies | Chrome, ffmpeg and the llama.cpp server, with the action for each |
@@ -220,7 +221,7 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: seventeen checks in
+- The window in a browser, on fixed data: eighteen checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
   the operations list, update offers, the store setup, a turn listing its
   actions, the stop button and putting an action back.

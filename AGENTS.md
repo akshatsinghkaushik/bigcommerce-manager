@@ -156,6 +156,8 @@ process: see `tests/revert_live.rs`.
   `src/session.rs`. Change both together. Everything is dark.
 - **The window title bar has no buttons.** It is the drag region. Actions
   belong in a pane or in Settings.
+- **State goes in the status bar** at the bottom, as plain text: no pills,
+  borders or buttons.
 - **A value action records what it replaced.** The handler puts `__undo` in its
   result and `trace` writes it to the audit line as `undo`. Kinds: `text`,
   `checked`, `checked_many`, `selected`, `location`.

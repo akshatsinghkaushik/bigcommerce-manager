@@ -240,3 +240,14 @@ test('the window uses the dark logo and its colours', async () => {
   assert.equal(await colour('#send', 'backgroundColor'), 'rgb(13, 82, 255)');
   assert.equal(await colour('#send', 'color'), 'rgb(255, 255, 255)');
 });
+
+test('the store, connection and model sit in a status bar at the bottom, as plain text', async () => {
+  await open();
+  assert.equal(await page.locator('#titlebar #store, #titlebar #bridge, #titlebar #model-chip').count(), 0);
+  assert.equal(await page.locator('#statusbar #store, #statusbar #bridge, #statusbar #model-chip').count(), 3);
+  assert.equal(await page.locator('#statusbar button').count(), 0);
+  const borders = await page.locator('#statusbar span').evaluateAll((nodes) => nodes.map((node) => getComputedStyle(node).borderTopWidth));
+  assert.deepEqual([...new Set(borders)], ['0px']);
+  const bar = await page.locator('#statusbar').boundingBox();
+  assert.equal(Math.round(bar.y + bar.height), 840);
+});

@@ -34,6 +34,8 @@ On first run, open Settings (top of the chat pane) and do three things:
 
 The window has three parts:
 
+- **The status bar** at the bottom shows the store, whether the agent is signed
+  in, and the model in use.
 - **Actions** lists every call the agent made, with failures marked. Each entry
   opens to show its arguments and result, and says whether it can be put back.
 - **Operations** lists what the app did on its own: downloads, installs, model

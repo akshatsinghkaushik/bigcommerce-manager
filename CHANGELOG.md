@@ -5,6 +5,11 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **The store, connection and model moved to a status bar.** They sit at the
+  bottom of the window as plain text, without pill borders, and the title bar
+  holds only the logo and name.
+  ![The window with its status bar](docs/media/app/app-tour.gif)
+
 ## [0.3.0] - 2026-12-22
 
 - **The app has the B2B Edition look.** The icon, the title bar logo and the
