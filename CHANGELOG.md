@@ -5,6 +5,8 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
 - **The store, connection and model moved to a status bar.** They sit at the
   bottom of the window as plain text, without pill borders, and the title bar
   holds only the logo and name.
