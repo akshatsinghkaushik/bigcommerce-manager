@@ -138,7 +138,7 @@ async function main() {
       process.exit(2);
     }
   }
-  const server = spawn('npx', ['vite', 'preview', '--port', PORT, '--strictPort'], { stdio: 'ignore' });
+  const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', PORT, '--strictPort'], { stdio: 'ignore' });
   await new Promise((resolve) => setTimeout(resolve, 1500));
   const browser = await chromium.launch({ channel: 'chrome' });
   try {

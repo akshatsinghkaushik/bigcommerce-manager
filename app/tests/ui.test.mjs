@@ -19,23 +19,27 @@ const until = (condition, message) => {
   });
 };
 
+// Vite is started directly, so killing it kills the server, and on a named
+// address, because `localhost` can mean IPv6 only.
+async function answers() {
+  try {
+    return (await fetch(URL)).ok;
+  } catch {
+    return false;
+  }
+}
+
 before(async () => {
-  server = spawn('npx', ['vite', 'preview', '--port', '4184', '--strictPort'], { stdio: 'ignore' });
-  await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('vite preview did not start')), 15000);
-    const poll = async () => {
-      try {
-        const response = await fetch(URL);
-        if (response.ok) {
-          clearTimeout(timer);
-          resolve();
-          return;
-        }
-      } catch {}
-      setTimeout(poll, 300);
-    };
-    poll();
-  });
+  const vite = 'node_modules/vite/bin/vite.js';
+  server = spawn(process.execPath, [vite, 'preview', '--host', '127.0.0.1', '--port', '4184', '--strictPort'], { stdio: 'ignore' });
+  const deadline = Date.now() + 15000;
+  while (!(await answers())) {
+    if (Date.now() > deadline) {
+      server.kill();
+      throw new Error('vite preview did not start');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
   browser = await chromium.launch({ channel: 'chrome' });
   page = await browser.newPage({ viewport: { width: 1280, height: 840 } });
 });
