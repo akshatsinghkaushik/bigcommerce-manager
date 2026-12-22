@@ -179,7 +179,7 @@ export class Audit {
     }
     if (kind && kind.note && kind.state !== 'value') main.append(el('div', 'step-note', kind.note));
     row.append(main);
-    if (line.ms != null && line.ms > 0) row.append(el('span', 'step-time', line.ms < 1000 ? `${line.ms}ms` : `${Math.round(line.ms / 100)}s`));
+    if (line.ms != null && line.ms > 0) row.append(el('span', 'step-time', line.ms < 1000 ? `${line.ms}ms` : `${(line.ms / 1000).toFixed(1)}s`));
     if (line.at) row.append(el('span', 'step-time', timeOf(line.at)));
     const more = el('button', 'step-more', 'Details');
     more.type = 'button';

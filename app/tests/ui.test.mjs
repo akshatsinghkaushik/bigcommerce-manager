@@ -220,3 +220,14 @@ test('a signed-out store says so and leads to the sign-in', async () => {
   await page.click('#login-done');
   await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
 });
+
+test('an action over a second shows its time in seconds', async () => {
+  await open();
+  await page.fill('#input', 'Filter the products list to terrarium.');
+  await page.click('#send');
+  await page.waitForFunction(() => /\d+s, \d+ actions?/.test(document.querySelector('.turn-foot').textContent), null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send');
+  const times = await page.locator('.turn .step-time').allTextContents();
+  assert.ok(times.includes('900ms') || times.includes('1.6s'), `no short action time in ${times}`);
+  assert.equal(times.includes('16s'), false);
+});

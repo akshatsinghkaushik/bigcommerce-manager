@@ -5,6 +5,10 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Action times read correctly.** Any action over a second showed ten times its
+  real time, so 7.1 seconds read as `71s`. Times now show as `7.1s`.
+  ![Actions listed with their times while the agent works](docs/media/changelog/agent-trail.gif)
+
 ## [0.2.1] - 2026-12-22
 
 - **The app says whether it is signed in.** The header showed `Manager not

@@ -220,7 +220,7 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: fifteen checks in
+- The window in a browser, on fixed data: sixteen checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
   the operations list, update offers, the store setup, a turn listing its
   actions, the stop button and putting an action back.

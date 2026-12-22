@@ -122,6 +122,7 @@ const mockInvoke = async (name, args = {}) => {
           args: call.args,
           ok: true,
           summary: call.summary,
+          ms: call.ms,
           url: STORE,
           undo: call.tool === 'bc_type' ? { kind: 'text', name: 'Filter by Keyword', before: '', after: call.args.value } : call.tool === 'bc_goto' ? { kind: 'location', before: STORE, after: STORE } : undefined,
         });
