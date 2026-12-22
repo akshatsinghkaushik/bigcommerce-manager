@@ -5,6 +5,8 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Putting actions back
 
 - **Put a typed value back.** Text typed into a field can be put back from the
