@@ -135,6 +135,7 @@ test('saving a store address updates the header', async () => {
   await page.fill('#store-input', 'https://store-example.mybigcommerce.com/');
   await page.click('#store-save');
   await page.waitForFunction(() => document.querySelector('#store-line').textContent.startsWith('Saved'));
+  assert.equal(await page.locator('#bridge').textContent(), 'Signed out');
   assert.equal(await page.locator('#store').textContent(), 'store-example.mybigcommerce.com');
 });
 
@@ -203,4 +204,19 @@ test('putting an action back records it, and putting that back applies it again'
   assert.match(await page.locator('#steps .step[data-seq="2"] .step-main .tag').textContent(), /Applied again/);
   assert.match(await page.locator('#steps .step[data-seq="2"] .timeline').textContent(), /Reverted, then applied again/);
   assert.equal(await page.locator('.toast.error').count(), 0);
+});
+
+test('a signed-in store shows as connected', async () => {
+  await open();
+  await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
+});
+
+test('a signed-out store says so and leads to the sign-in', async () => {
+  await page.goto(`${URL}&signedout=1`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Signed out');
+  assert.match(await page.locator('#model-notice').textContent(), /signed out of your store/);
+  await page.click('#model-notice button');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'stab-store');
+  await page.click('#login-done');
+  await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
 });

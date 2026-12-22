@@ -131,6 +131,9 @@ process: see `tests/revert_live.rs`.
   that copy. The app never starts a manager from `PATH`.
 - **The manager reads its own config.** The app does not pass `BC_STORE_URL`.
   Saving a store means calling `bc_config`, then restarting the manager.
+- **The mock must answer what the real command answers.** A mock that
+  returned a field the manager never sends hid a header that was always wrong.
+  Check the handler's real output before writing its mock.
 - **A desktop session has a short `PATH`.** Use `deps::search_path()` when
   looking for a tool and when starting a child process. It adds the Homebrew
   folders on macOS.

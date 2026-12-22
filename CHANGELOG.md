@@ -5,6 +5,15 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
+- **The app says whether it is signed in.** The header showed `Manager not
+  connected` to everyone, signed in or not, because it looked for an answer the
+  manager never gives. It now checks the sign-in itself, shows `Connected`,
+  `Signed out` or `Not set up`, and offers the sign-in when that is the next
+  step.
+  ![A signed-out store being signed in](docs/media/changelog/signed-out.gif)
+
 ## [0.2.0] - 2026-12-22
 
 ### Putting actions back

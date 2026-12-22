@@ -69,7 +69,7 @@ const mockInvoke = async (name, args = {}) => {
     mock.store = mock.store === undefined ? (PARAMS.has('nostore') ? null : 'https://store-g2h5i5tjyh.mybigcommerce.com') : mock.store;
     return {
       store: mock.store,
-      status: mock.store ? '{ "connected": true, "section": "products" }' : 'no store configured',
+      signedIn: Boolean(mock.store) && !PARAMS.has('signedout'),
       tools: 24,
       model: mockStatus(),
       live: mockLive(),
@@ -223,7 +223,7 @@ const button = (label, cls, onClick) => {
   return node;
 };
 
-const state = { busy: false, ops: new Map(), serverLog: [], model: null, run: null, store: null };
+const state = { busy: false, ops: new Map(), serverLog: [], model: null, run: null, store: null, signedIn: false };
 
 const audit = new Audit({
   invoke,
@@ -527,10 +527,12 @@ function renderModelChip(model) {
 function renderNotice(model) {
   const notice = $('model-notice');
   notice.replaceChildren();
-  if (!state.store) {
+  if (!state.store || !state.signedIn) {
     notice.hidden = false;
-    notice.append(el('span', '', 'No store is configured. The agent needs one before it can do anything.'));
-    notice.append(button('Set up a store', 'primary', () => openSettings('stab-store')));
+    notice.append(el('span', '', state.store
+      ? 'The agent is signed out of your store. Sign in once and it can carry on.'
+      : 'No store is configured. The agent needs one before it can do anything.'));
+    notice.append(button(state.store ? 'Sign in' : 'Set up a store', 'primary', () => openSettings('stab-store')));
     return;
   }
   notice.hidden = model.key === 'loaded' || model.key === 'external' || model.key === 'loading';
@@ -766,6 +768,14 @@ async function installDep(kind) {
 
 // ---------------------------------------------------------------- store
 
+function setConnection(signedIn) {
+  state.signedIn = Boolean(state.store && signedIn);
+  const chip = $('bridge');
+  chip.textContent = state.signedIn ? 'Connected' : state.store ? 'Signed out' : 'Not set up';
+  chip.className = `chip ${state.signedIn ? 'good' : 'warn'}`;
+  if (state.model) renderNotice(modelState(state.model));
+}
+
 function setStore(value) {
   state.store = value || null;
   $('store').textContent = value ? value.replace(/^https:\/\//, '') : 'No store configured';
@@ -793,9 +803,8 @@ async function saveStore(event) {
     const result = await invoke('store_set', { store: $('store-input').value });
     setStore(`https://${result.store}`);
     await renderStorePanel();
-    line.textContent = 'Saved. The agent now uses this store.';
-    $('bridge').textContent = 'Connected';
-    $('bridge').className = 'chip good';
+    setConnection(false);
+    line.textContent = 'Saved. Now sign in below, so the agent can use this store.';
   } catch (error) {
     line.textContent = text(error);
   } finally {
@@ -815,6 +824,7 @@ async function login(action) {
     if (action === 'open') {
       line.textContent = 'The window is open. Sign in, then choose Check sign-in.';
     } else if (result.signedIn) {
+      setConnection(true);
       line.textContent = 'Signed in. The agent can use this store now.';
     } else {
       line.textContent = `Not signed in yet. Choose Open sign-in window, sign in, then check again. (${result.message})`;
@@ -887,14 +897,13 @@ async function boot() {
   try {
     const info = await invoke('boot');
     setStore(info.store);
-    const connected = Boolean(state.store && info.status && info.status.includes('"connected": true'));
-    $('bridge').textContent = connected ? 'Connected' : 'Manager not connected';
-    $('bridge').classList.toggle('good', connected);
-    $('bridge').classList.toggle('warn', !connected);
+    setConnection(info.signedIn);
     renderLive(info.live);
-    say('agent', connected
-      ? 'Connected to the manager. Ask me to do something in the control panel, and I will show every action I take under Actions and in the live view.'
-      : 'The manager is not connected to a store yet. Open Settings, save your store address and sign in once.');
+    say('agent', state.signedIn
+      ? 'Connected to your store. Ask me to do something in the control panel, and I will show every action I take under Actions and in the live view.'
+      : state.store
+        ? 'Your store is saved, but the agent is signed out of it. Open Settings, choose Store, and sign in once.'
+        : 'No store is set up yet. Open Settings, save your store address and sign in once.');
   } catch (error) {
     say('agent', `Could not start the manager: ${text(error)}`, 'error');
   }

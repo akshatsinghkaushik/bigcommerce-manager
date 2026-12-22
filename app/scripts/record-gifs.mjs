@@ -112,6 +112,17 @@ const SCENES = {
     await page.waitForTimeout(300);
     await shot();
   },
+  async 'signed-out'(page, shot) {
+    await page.goto(`${BASE}&signedout=1`, { waitUntil: 'networkidle' });
+    await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Signed out');
+    await shot();
+    await page.click('#model-notice button');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.click('#login-done');
+    await page.waitForFunction(() => document.querySelector('#bridge').textContent === 'Connected');
+    await shot();
+  },
   async tour(page, shot) {
     await shot();
     await page.fill('#input', 'Filter the products list to terrarium and tell me which products remain.');

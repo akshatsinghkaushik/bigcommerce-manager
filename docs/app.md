@@ -67,7 +67,7 @@ Store until a store is saved, then Model.
 
 | Section | What it holds |
 | --- | --- |
-| Store | the store address, and the one-time sign-in. The app cannot sign in for you |
+| Store | the store address, and the one-time sign-in. The app cannot sign in for you. On start the app opens the control panel and asks `bc_login` whether it is signed in, and the header shows `Connected`, `Signed out` or `Not set up` |
 | Model | the model in use, the list of models to choose from, and the model server |
 | Updates | the installed version, a check against the latest release, and the install |
 | Dependencies | Chrome, ffmpeg and the llama.cpp server, with the action for each |
@@ -220,7 +220,7 @@ release without touching the published one.
   connects to it. The in-place update was run against a local release: 0.1.4
   replaced itself with 0.1.5 from a local zip, restarted as 0.1.5 and removed
   the old bundle (2026-12-22).
-- The window in a browser, on fixed data: thirteen checks in
+- The window in a browser, on fixed data: fifteen checks in
   `app/tests/ui.test.mjs` cover the title bar, settings, the dependency list,
   the operations list, update offers, the store setup, a turn listing its
   actions, the stop button and putting an action back.

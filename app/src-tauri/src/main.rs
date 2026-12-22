@@ -35,6 +35,20 @@ fn configured_store() -> Option<String> {
         .and_then(|v| v.get("storeUrl").and_then(Value::as_str).map(str::to_string))
 }
 
+/// The sign-in check judges the page the browser is on, so open the control
+/// panel first. A signed-out store lands on the login page instead.
+fn check_sign_in(manager: &mcp::Manager) -> bool {
+    let answer = manager.with(|m| {
+        m.call("bc_open", json!({}))?;
+        m.call("bc_login", json!({ "action": "status" }))
+    });
+    matches!(answer, Ok(Ok(text)) if says_signed_in(&text))
+}
+
+fn says_signed_in(answer: &str) -> bool {
+    serde_json::from_str::<Value>(answer).ok().and_then(|v| v.get("signedIn")?.as_bool()).unwrap_or(false)
+}
+
 fn active_model(app: &App) -> Result<&'static models::CatalogEntry, String> {
     let id = app.models.active_id();
     models::entry(&id).ok_or_else(|| format!("the saved model {id} is not in the catalog"))
@@ -65,13 +79,13 @@ fn boot(state: State<'_, App>) -> Value {
     mcp::refresh_copy();
     let binary = mcp::manager_binary();
     let manager = mcp::Manager::new(binary);
-    let status = manager.with(|m| m.call("bc_status", json!({}))).map_err(|e| e.to_string());
+    let signed_in = configured_store().is_some() && check_sign_in(&manager);
     let tools = manager.with(|m| m.tools()).ok().and_then(|r| r.ok()).unwrap_or_default();
     *state.manager.client.lock().unwrap() = manager.client.lock().unwrap().take();
     json!({
         "store": configured_store(),
         "binary": state.manager.binary.display().to_string(),
-        "status": status.map(|r| r.unwrap_or_default()).unwrap_or_else(|e| e),
+        "signedIn": signed_in,
         "tools": tools.len(),
         "model": model_status(&state),
         "live": live::state(),
@@ -138,7 +152,7 @@ fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
         Ok(Ok(text)) | Ok(Err(text)) => text.clone(),
         Err(e) => e.clone(),
     };
-    let signed = signed_in && message.contains("\"signedIn\": true");
+    let signed = signed_in && says_signed_in(&message);
     Ok(json!({ "signedIn": signed, "message": message }))
 }
 
@@ -366,4 +380,21 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("the app window failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::says_signed_in;
+
+    #[test]
+    fn a_signed_in_answer_is_connected() {
+        assert!(says_signed_in("{\n  \"signedIn\": true\n}"));
+    }
+
+    #[test]
+    fn a_signed_out_answer_or_an_error_is_not_connected() {
+        assert!(!says_signed_in("{\"signedIn\": false}"));
+        assert!(!says_signed_in("no_store: No store configured"));
+        assert!(!says_signed_in("{}"));
+    }
 }
