@@ -124,6 +124,24 @@ const __bc = (() => {
     return coll(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || el.value).slice(0, 90);
   }
 
+  // A stable identity that does not depend on the field's current value: an
+  // input with no label, placeholder, title, alt or name gets no name here
+  // rather than falling back to its text.
+  function stableNameOf(el) {
+    const al = el.getAttribute('aria-label');
+    if (al) return coll(al);
+    const lb = el.labels && el.labels[0] ? coll(el.labels[0].innerText) : '';
+    if (lb) return lb;
+    if (el.tagName === 'SELECT') {
+      return coll(el.getAttribute('aria-label') || el.getAttribute('name') || '') || 'select';
+    }
+    return coll(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').slice(0, 90);
+  }
+
+  function identOf(el) {
+    return { role: roleOf(el), tag: (el.tagName || '').toLowerCase(), type: el.type || '', name: stableNameOf(el) };
+  }
+
   function stateOf(el) {
     const st = [];
     if (el.disabled) st.push('disabled');
@@ -445,7 +463,7 @@ const __bc = (() => {
     const el = resolve(d, ref);
     if (!el) return { ok: false, reason: 'element gone' };
     const pt = pointOf(d, el, true);
-    return { ok: true, f: Number(ref.f), p: !inShadow(el) ? pathOf(el) : undefined, m: inShadow(el) ? (ref.m || el.getAttribute('data-bc-ref') || undefined) : undefined, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, href: el.getAttribute('href') || undefined, rowText: rowTextOf(el), ...checkedState(el), ...pt };
+    return { ok: true, f: Number(ref.f), p: !inShadow(el) ? pathOf(el) : undefined, m: inShadow(el) ? (ref.m || el.getAttribute('data-bc-ref') || undefined) : undefined, name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, href: el.getAttribute('href') || undefined, rowText: rowTextOf(el), ...checkedState(el), ...pt };
   }
 
   // Focus the element itself rather than clicking its coordinates, which can
@@ -520,7 +538,7 @@ const __bc = (() => {
         }
         if (el && shown(el)) {
           const pt = pointOf(d, el, true);
-          return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
+          return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
         }
       }
       if (byRole) {
@@ -539,7 +557,7 @@ const __bc = (() => {
         if (hits.length === 1) {
           const { i, e } = hits[0];
           const pt = pointOf(ds[i], e, true);
-          return { ok: true, ...refOf(e, i), name: nameOf(e), role: roleOf(e), value: fieldValue(e), typeable: typeable(e), editable: !!e.isContentEditable, disabled: disabledOf(e), ...checkedState(e), ...pt };
+          return { ok: true, ...refOf(e, i), name: nameOf(e), role: roleOf(e), ident: identOf(e), value: fieldValue(e), typeable: typeable(e), editable: !!e.isContentEditable, disabled: disabledOf(e), ...checkedState(e), ...pt };
         }
         if (hits.length > 1) {
           const names = hits.slice(0, 10).map(({ e }) => '"' + nameOf(e) + '"').join(', ');
@@ -554,7 +572,7 @@ const __bc = (() => {
       if (!hit) return { ok: false, reason: 'no element with text ' + q.text };
       const pt = pointOf(hit.d, hit.el, true);
       const el = hit.el;
-      return { ok: true, ...refOf(el, hit.f), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
+      return { ok: true, ...refOf(el, hit.f), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
     }
     if (q.focused) {
       for (let i = ds.length - 1; i >= 0; i--) {
@@ -564,7 +582,7 @@ const __bc = (() => {
         while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
         if (!shown(el)) continue;
         const pt = pointOf(ds[i], el, true);
-        return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, ...checkedState(el), ...pt };
+        return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, ...checkedState(el), ...pt };
       }
       return { ok: false, reason: 'no field is focused; click one first or give ref, selector or text' };
     }

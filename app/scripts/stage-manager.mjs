@@ -38,7 +38,7 @@ const hostTriple = process.platform === 'darwin'
   : process.platform === 'win32'
     ? 'x86_64-pc-windows-msvc'
     : 'x86_64-unknown-linux-gnu';
-const name = process.platform === 'win32' ? 'bigcommerce-manager.exe' : 'bigcommerce-manager';
+const name = (triple || hostTriple).includes('windows') ? 'bigcommerce-manager.exe' : 'bigcommerce-manager';
 
 // An explicit cross-target must use that target's build; a native build may
 // fall back to the host's own target directory.

@@ -167,6 +167,23 @@ impl Session {
             .unwrap_or_default()
     }
 
+    /// The page fingerprint the saved refs were scanned from, so a separate
+    /// CLI process can confirm the page has not changed before using a ref.
+    pub fn save_refs_sig(&self, sig: Option<&str>) -> Result<()> {
+        let path = self.dir.join("refs_sig.txt");
+        match sig.filter(|s| !s.is_empty()) {
+            Some(sig) => fs::write(path, sig)?,
+            None => {
+                let _ = fs::remove_file(path);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn load_refs_sig(&self) -> Option<String> {
+        fs::read_to_string(self.dir.join("refs_sig.txt")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+
     /// Register a frame the caller already wrote, so it lands in the video.
     pub fn add_frame(&self, relative: &str) {
         let line = json!({ "file": relative, "ts": now_ms() });

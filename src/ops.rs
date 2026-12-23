@@ -108,6 +108,7 @@ impl AdminOps {
                 Some(pointer) => {
                     let s = Session::attach(pointer.dir)?;
                     self.refs = s.load_refs().into_iter().filter_map(|r| ref_item_from(&r)).collect();
+                    self.refs_sig = s.load_refs_sig();
                     s
                 }
                 None => {
@@ -118,6 +119,7 @@ impl AdminOps {
                 }
             };
             self.session = Some(session);
+            self.recording = false;
         }
         let opened = self.browser.is_none();
         if opened {
@@ -219,6 +221,13 @@ impl AdminOps {
         self.touch();
         let page_before = self.last.url.clone();
         let started = Instant::now();
+        // Reserve the action number before a mutating callback runs, so a
+        // failed reservation cannot leave a changed page with no audit entry.
+        if is_mutating(tool)
+            && let Some(session) = self.session.as_mut()
+        {
+            session.next_seq()?;
+        }
         let mut outcome = f(self);
         // A long sweep can outlive its browser. Start a clean one rather than
         // recording a crash as a missing feature. Only read-only steps are
@@ -254,7 +263,8 @@ impl AdminOps {
         let mut out = match outcome {
             Ok(v) => v,
             Err(err) => {
-                let shot = if is_mutating(tool) { self.shot(&label)? } else { None };
+                // Never mask the action's own error with a screenshot failure.
+                let shot = if is_mutating(tool) { self.shot(&label).unwrap_or(None) } else { None };
                 self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls, None, None);
                 return Err(err);
             }
@@ -549,6 +559,7 @@ impl AdminOps {
                     })
                     .collect();
                 let _ = session.save_refs(&persisted);
+                let _ = session.save_refs_sig(ops.refs_sig.as_deref());
             }
             let count = elements.len();
             Ok(json!({
@@ -1400,6 +1411,7 @@ impl AdminOps {
                         self.session = Some(Session::attach(p.dir)?);
                     }
                 session::clear_pointer();
+                self.recording = false;
                 let Some(session) = self.session.take() else {
                     return Ok(json!({ "stopped": false, "reason": "no active session" }));
                 };
@@ -1568,6 +1580,7 @@ fn field_loc(hit: &Value) -> Value {
         "m": if has_m { hit.get("m").cloned().unwrap_or(Value::Null) } else { Value::Null },
         "name": hit.get("name").cloned().unwrap_or(Value::Null),
         "role": hit.get("role").cloned().unwrap_or(Value::Null),
+        "ident": hit.get("ident").cloned().unwrap_or(Value::Null),
     })
 }
 
@@ -1575,21 +1588,32 @@ fn field_loc(hit: &Value) -> Value {
 /// example after a re-render moved a different field into the same position).
 fn verify_identity(undo: &Value, live: &Value) -> Result<()> {
     let Some(loc) = undo.get("loc") else { return Ok(()) };
+    let want_ident = loc.get("ident").filter(|v| v.is_object());
+    let got_ident = live.get("ident").filter(|v| v.is_object());
+    if let (Some(want), Some(got)) = (want_ident, got_ident) {
+        for field in ["role", "tag", "type", "name"] {
+            let a = want.get(field).and_then(Value::as_str).unwrap_or("");
+            let b = got.get(field).and_then(Value::as_str).unwrap_or("");
+            // An unlabeled control has no stable name; its role, tag and type
+            // still have to match.
+            if field == "name" && a.is_empty() && b.is_empty() {
+                continue;
+            }
+            if a != b {
+                return Err(AppError::new(
+                    "not_found",
+                    format!("the field could not be confirmed at that position ({field}: \"{b}\" instead of \"{a}\"); refusing to overwrite it"),
+                ));
+            }
+        }
+        return Ok(());
+    }
     let Some(expected) = loc.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { return Ok(()) };
     let actual = live.get("name").and_then(Value::as_str).unwrap_or("");
     if actual != expected {
         return Err(AppError::new(
-            "stale_target",
+            "not_found",
             format!("the field at that position is now \"{actual}\" instead of \"{expected}\"; refusing to overwrite it"),
-        ));
-    }
-    if let (Some(want), Some(got)) = (
-        loc.get("role").and_then(Value::as_str),
-        live.get("role").and_then(Value::as_str),
-    ) && !want.is_empty() && want != got {
-        return Err(AppError::new(
-            "stale_target",
-            format!("the control at that position is now a {got} instead of a {want}; refusing to overwrite it"),
         ));
     }
     Ok(())

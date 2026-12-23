@@ -968,9 +968,12 @@ fn escape_regex(s: &str) -> String {
 
 #[cfg(target_os = "windows")]
 fn stop_profile_browsers_windows(profile: &Path) -> usize {
-    let path = profile.display().to_string().replace('\'', "''");
+    // A regex keeps brackets and other wildcard characters in the path literal,
+    // and allows the quotes Chrome adds around an argument with spaces.
+    let escaped = escape_regex(&profile.display().to_string()).replace('\'', "''");
+    let pattern = format!("--user-data-dir=\"?{escaped}\"?(\\s|$)");
     let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*--user-data-dir=\"{path}\" *' -or $_.CommandLine -like '*--user-data-dir=\"{path}\"' -or $_.CommandLine -like '*--user-data-dir={path} *' -or $_.CommandLine -like '*--user-data-dir={path}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -match '{pattern}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
     );
     let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
     let killed = out.map(|o| o.status.success()).unwrap_or(false) as usize;

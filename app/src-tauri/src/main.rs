@@ -236,7 +236,7 @@ fn seqs_of(lines: &[Value]) -> Vec<u64> {
 
 /// The action lines that appeared since `before`.
 fn new_actions(before: &[Value], after: &[Value]) -> Vec<Value> {
-    let seen = seqs_of(before);
+    let seen: std::collections::HashSet<u64> = seqs_of(before).into_iter().collect();
     after
         .iter()
         .filter(|l| l["seq"].as_u64().is_some_and(|s| !seen.contains(&s)))
@@ -250,17 +250,19 @@ fn steps_to_seqs(steps: &[agent::Step], lines: &[Value]) -> Vec<u64> {
     let mut used: Vec<u64> = Vec::new();
     let mut seqs: Vec<u64> = Vec::new();
     for step in steps {
-        let want = step.tool.trim_start_matches("bc_");
+        // bc_open is audited as the goto it performs.
+        let want = if step.tool == "bc_open" { "goto" } else { step.tool.trim_start_matches("bc_") };
+        let same_outcome = |l: &Value| l["ok"].as_bool() == Some(step.ok);
         let pick = lines
             .iter()
             .find(|l| {
                 let seq = l["seq"].as_u64().unwrap_or(0);
-                !used.contains(&seq) && l["tool"].as_str() == Some(want) && l["args"] == step.args
+                !used.contains(&seq) && same_outcome(l) && l["tool"].as_str() == Some(want) && l["args"] == step.args
             })
             .or_else(|| {
                 lines.iter().find(|l| {
                     let seq = l["seq"].as_u64().unwrap_or(0);
-                    !used.contains(&seq) && l["tool"].as_str() == Some(want)
+                    !used.contains(&seq) && same_outcome(l) && l["tool"].as_str() == Some(want)
                 })
             });
         if let Some(seq) = pick.and_then(|l| l["seq"].as_u64()) {

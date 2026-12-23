@@ -93,6 +93,14 @@ fn asks_for_key(request: &str, combo: &str) -> bool {
             .join(" ")
     };
     let request = normalize(request);
+    let words: Vec<&str> = request.split_whitespace().collect();
+    let refused = words.contains(&"don't")
+        || words.contains(&"not")
+        || words.contains(&"no")
+        || words.windows(2).any(|w| w == ["do", "not"]);
+    if refused {
+        return false;
+    }
     let names_key = combo
         .split('+')
         .map(normalize)
@@ -437,6 +445,8 @@ mod tests {
         assert!(refusal("Press the Enter key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
         assert!(refusal("Yes, confirm, press Enter.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
         assert!(refusal("Press the Escape key.", "bc_key", &json!({ "combo": "Escape" }), "").is_none());
+        assert!(refusal("Press the Return key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
+        assert!(refusal("Do not press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
     }
 
     #[test]
