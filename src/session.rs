@@ -90,7 +90,7 @@ impl Session {
             return Ok(n);
         }
         let dir = self.dir.clone();
-        let lock = RunLock::acquire(&dir);
+        let lock = RunLock::acquire(&dir)?;
         let mut n = self.seq.max(max_audit_seq(&dir)).max(max_reserved(&dir)) + 1;
         loop {
             let marker = dir.join(format!(".seq-{n}"));
@@ -123,7 +123,7 @@ impl Session {
     /// so processes that share a run cannot write the same number.
     pub fn event(&mut self, ev: Event, shot: Option<String>) -> Result<()> {
         let dir = self.dir.clone();
-        let lock = RunLock::acquire(&dir);
+        let lock = RunLock::acquire(&dir)?;
         let seq = match self.reserved.take() {
             Some(n) => n,
             None => self.seq.max(max_audit_seq(&dir)).max(max_reserved(&dir)) + 1,
@@ -155,33 +155,31 @@ impl Session {
         result
     }
 
-    pub fn save_refs(&self, refs: &[Value]) -> Result<()> {
-        fs::write(self.dir.join("refs.json"), serde_json::to_string(refs).unwrap_or_default())?;
+    /// Save the refs and the page fingerprint they were scanned from in one
+    /// atomic file, so another process cannot mix one scan's refs with another
+    /// scan's fingerprint.
+    pub fn save_ref_state(&self, refs: &[Value], sig: Option<&str>) -> Result<()> {
+        let path = self.dir.join("refs.json");
+        let tmp = self.dir.join(format!("refs.json.{}.tmp", std::process::id()));
+        let body = json!({ "sig": sig.filter(|s| !s.is_empty()), "refs": refs });
+        fs::write(&tmp, body.to_string())?;
+        fs::rename(&tmp, path)?;
         Ok(())
+    }
+
+    pub fn load_ref_state(&self) -> (Vec<Value>, Option<String>) {
+        let Ok(raw) = fs::read_to_string(self.dir.join("refs.json")) else { return (Vec::new(), None) };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else { return (Vec::new(), None) };
+        if let Some(array) = value.as_array() {
+            return (array.clone(), None);
+        }
+        let refs = value.get("refs").and_then(Value::as_array).cloned().unwrap_or_default();
+        let sig = value.get("sig").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+        (refs, sig)
     }
 
     pub fn load_refs(&self) -> Vec<Value> {
-        fs::read_to_string(self.dir.join("refs.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default()
-    }
-
-    /// The page fingerprint the saved refs were scanned from, so a separate
-    /// CLI process can confirm the page has not changed before using a ref.
-    pub fn save_refs_sig(&self, sig: Option<&str>) -> Result<()> {
-        let path = self.dir.join("refs_sig.txt");
-        match sig.filter(|s| !s.is_empty()) {
-            Some(sig) => fs::write(path, sig)?,
-            None => {
-                let _ = fs::remove_file(path);
-            }
-        }
-        Ok(())
-    }
-
-    pub fn load_refs_sig(&self) -> Option<String> {
-        fs::read_to_string(self.dir.join("refs_sig.txt")).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+        self.load_ref_state().0
     }
 
     /// Register a frame the caller already wrote, so it lands in the video.
@@ -600,29 +598,28 @@ fn append_line(file: &Path, line: &str) -> Result<()> {
     Ok(())
 }
 
-/// A cross-process lock on one run folder, made with an exclusive create so it
-/// needs no extra dependency. A lock left by a killed process is cleared after
-/// a few seconds.
+/// A cross-process lock on one run folder, held as an advisory exclusive lock
+/// on a lock file. The kernel releases it if the process exits, so there is no
+/// stale lock to reclaim and no lock file another process owns to delete.
 struct RunLock {
-    path: PathBuf,
+    file: std::fs::File,
 }
 
 impl RunLock {
-    fn acquire(dir: &Path) -> Option<Self> {
+    fn acquire(dir: &Path) -> Result<Self> {
         let path = dir.join(".audit.lock");
+        let file = OpenOptions::new().create(true).read(true).write(true).open(&path)?;
         let started = std::time::Instant::now();
-        let mut removed_stale = false;
         loop {
-            if OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
-                return Some(Self { path });
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file }),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => {
+                    return Err(AppError::new("session_lock", format!("could not lock {}: {e}", path.display())));
+                }
             }
-            let elapsed = started.elapsed();
-            if elapsed > std::time::Duration::from_secs(3) && !removed_stale {
-                let _ = fs::remove_file(&path);
-                removed_stale = true;
-            }
-            if elapsed > std::time::Duration::from_secs(10) {
-                return None;
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                return Err(AppError::new("session_lock", format!("could not lock {} within 10 seconds", path.display())));
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -631,7 +628,7 @@ impl RunLock {
 
 impl Drop for RunLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let _ = self.file.unlock();
     }
 }
 

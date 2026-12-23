@@ -107,8 +107,9 @@ impl AdminOps {
             }) {
                 Some(pointer) => {
                     let s = Session::attach(pointer.dir)?;
-                    self.refs = s.load_refs().into_iter().filter_map(|r| ref_item_from(&r)).collect();
-                    self.refs_sig = s.load_refs_sig();
+                    let (refs, sig) = s.load_ref_state();
+                    self.refs = refs.into_iter().filter_map(|r| ref_item_from(&r)).collect();
+                    self.refs_sig = sig;
                     s
                 }
                 None => {
@@ -558,8 +559,7 @@ impl AdminOps {
                         item
                     })
                     .collect();
-                let _ = session.save_refs(&persisted);
-                let _ = session.save_refs_sig(ops.refs_sig.as_deref());
+                let _ = session.save_ref_state(&persisted, ops.refs_sig.as_deref());
             }
             let count = elements.len();
             Ok(json!({
@@ -1548,9 +1548,20 @@ impl AdminOps {
     pub fn save_store(&mut self, url: &str) -> Result<Value> {
         let next = url.trim_end_matches('/').to_string();
         let changed = next != self.cfg.store_url;
-        config::save_store(url)?;
-        self.cfg.store_url = next;
+        let previous = self.cfg.store_url.clone();
         if changed {
+            // Move the open browser first: if the store cannot be opened, the
+            // saved address must not change out from under the running one.
+            if self.browser.is_some() {
+                self.cfg.store_url = next.clone();
+                let target = format!("{next}/manage/dashboard");
+                if let Err(error) = self.browser()?.goto(&target) {
+                    self.cfg.store_url = previous;
+                    return Err(error);
+                }
+            }
+            config::save_store(url)?;
+            self.cfg.store_url = next;
             // A page remembered for another store must not be resumed, and the
             // open browser must not stay on the old store's page.
             session::clear_last_url();
@@ -1558,8 +1569,6 @@ impl AdminOps {
             self.refs.clear();
             self.refs_sig = None;
             if self.browser.is_some() {
-                let target = format!("{}/manage/dashboard", self.cfg.store_url);
-                self.browser()?.goto(&target)?;
                 self.touch();
             }
         }

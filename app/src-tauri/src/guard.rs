@@ -86,7 +86,7 @@ fn agrees(request: &str) -> bool {
 fn asks_for_key(request: &str, combo: &str) -> bool {
     let normalize = |text: &str| {
         text.to_lowercase()
-            .split(|c: char| !c.is_alphanumeric())
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
             .map(|word| if word == "return" { "enter" } else { word })
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
@@ -447,6 +447,7 @@ mod tests {
         assert!(refusal("Press the Escape key.", "bc_key", &json!({ "combo": "Escape" }), "").is_none());
         assert!(refusal("Press the Return key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
         assert!(refusal("Do not press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Don't press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
     }
 
     #[test]

@@ -445,6 +445,12 @@ pub async fn run_turn(
             if ok && (name == "bc_next_page" || (name == "bc_type" && args["submit"] == true)) {
                 if let Ok(rows) = manager.with(|m| m.call("bc_query", json!({ "selector": ROWS })))? {
                     text = format!("{}\nThe list now shows:\n{}", compact(&text), compact(&rows));
+                    steps.push(Step {
+                        tool: "bc_query".to_string(),
+                        args: json!({ "selector": ROWS }),
+                        ok: true,
+                        summary: compact(&rows).chars().take(400).collect(),
+                    });
                 }
             }
             turn.closed(index, ok, &text, started.elapsed().as_millis() as u64);

@@ -267,39 +267,42 @@ const __bc = (() => {
   // are never cleared or reused: an undo recipe may still point at one.
   let markerSeq = Number(window.__bcMarkerSeq) || 0;
 
-  function allRoots() {
-    const out = [];
-    for (const d of docs()) {
-      for (const root of roots(d.doc)) out.push(root);
-    }
-    return out;
-  }
+  // One ownership index per probe call: marker -> element, or null when more
+  // than one element carries it. Avoids a whole-page walk per shadow control.
+  let markerOwners = null;
 
-  function markerOwner(m) {
-    for (const root of allRoots()) {
-      try {
-        const found = root.querySelectorAll('[data-bc-ref="' + m + '"]');
-        if (found.length === 1) return found[0];
-        if (found.length > 1) return null;
-      } catch (e) {}
+  function markerIndex() {
+    const owners = new Map();
+    for (const d of docs()) {
+      for (const root of roots(d.doc)) {
+        let found = [];
+        try { found = Array.from(root.querySelectorAll('[data-bc-ref]')); } catch (e) {}
+        for (const el of found) {
+          const m = el.getAttribute('data-bc-ref');
+          if (!m) continue;
+          owners.set(m, owners.has(m) ? null : el);
+        }
+      }
     }
-    return null;
+    return owners;
   }
 
   // Reuse the element's own marker when it still identifies only this element;
   // otherwise allocate a marker no other element carries. Markers from earlier
   // probe calls stay on the page because undo recipes may refer to them.
   function markerFor(el) {
+    if (!markerOwners) markerOwners = markerIndex();
     const existing = el.getAttribute('data-bc-ref');
-    if (existing && markerOwner(existing) === el) return existing;
+    if (existing && markerOwners.get(existing) === el) return existing;
     let n = markerSeq;
     for (;;) {
       n++;
-      if (!markerOwner('r' + n)) {
+      const m = 'r' + n;
+      if (markerOwners.get(m) === undefined) {
         markerSeq = n;
         window.__bcMarkerSeq = n;
-        const m = 'r' + n;
         try { el.setAttribute('data-bc-ref', m); } catch (e) {}
+        markerOwners.set(m, el);
         return m;
       }
     }

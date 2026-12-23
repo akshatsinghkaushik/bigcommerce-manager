@@ -234,6 +234,7 @@ fn canonical_landing(requested: &str, landed: &str) -> bool {
     const ALIASES: &[(&str, &str)] = &[
         ("/manage/products/shared-product-options", "/manage/products/shared-product-options/variant"),
         ("/manage/microapps/store-profile-ui", "/manage/settings/store-profile"),
+        ("/manage/analytics/insights", "/manage/analytics/insights-purchase"),
     ];
     let want = requested.trim_end_matches('/');
     let got = landed.trim_end_matches('/');

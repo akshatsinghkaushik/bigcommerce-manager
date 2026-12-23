@@ -260,8 +260,20 @@ impl Manager {
     /// Replace the process, for a restart button or after a crash.
     pub fn restart(&self) -> Result<(), String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
+        if let Some(mcp) = guard.as_mut() {
+            if mcp.is_dead() {
+                // A dead process needs no graceful stop.
+            } else if let Err(error) = mcp.rpc_bounded(
+                "tools/call",
+                json!({ "name": "bc_session", "arguments": { "action": "stop" } }),
+                STOP_TIMEOUT,
+            ) {
+                return Err(format!(
+                    "the old manager did not finish its run ({error}); it is still running so the report and video are not lost"
+                ));
+            }
+        }
         if let Some(mut mcp) = guard.take() {
-            let _ = mcp.rpc_bounded("tools/call", json!({ "name": "bc_session", "arguments": { "action": "stop" } }), STOP_TIMEOUT);
             mcp.shutdown();
         }
         let mcp = Mcp::start(&self.binary).map_err(|e| e.to_string())?;

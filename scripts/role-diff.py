@@ -31,6 +31,7 @@ def reachable(page):
     aliases = {
         ("/manage/products/shared-product-options", "/manage/products/shared-product-options/variant"),
         ("/manage/microapps/store-profile-ui", "/manage/settings/store-profile"),
+        ("/manage/analytics/insights", "/manage/analytics/insights-purchase"),
     }
     return url == want or (want, url) in aliases
 

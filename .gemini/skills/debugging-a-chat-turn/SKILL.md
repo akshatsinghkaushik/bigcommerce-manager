@@ -69,7 +69,9 @@ Ollama models are discovered separately from the catalog and are not part of
 the `all` argument: identify the Ollama model in the app and run the gate with
 its explicit `ollama-local:<name>` or `ollama-cloud:<name>` id. The live
 `agent_loop` tests always call `ChatTarget::llama()` (the local llama.cpp
-server on port 8081), whatever model the app panel has selected.
+server on its default port 8081), whatever model the app panel has selected.
+The live-test command above leaves the shell in `app/src-tauri`; return to the
+repository root before running the gate command.
 
 ## What "fixed" looks like
 
