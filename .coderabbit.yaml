@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review rules for the MCP server and the Tauri app.
+language: en-US
+reviews:
+  profile: assertive
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "src/**"
+      instructions: >-
+        Rust MCP server driving BigCommerce through Chrome DevTools. Check ref
+        pinning and stale_ref handling, that every operation is audited, that
+        reverts record their own undo, and that destructive actions require
+        confirmation. Flag any browser input or navigation path that bypasses
+        the probe/ops helpers.
+    - path: "app/src-tauri/**"
+      instructions: >-
+        Tauri app backend: chat loop, guard rules, model providers (llama.cpp,
+        Ollama local, Ollama Cloud), and the bcm:// run-file protocol. Check
+        path traversal in serve_asset/run_text, that chat requests never send
+        local-only options to Ollama or the API key to the window, that tools
+        are only offered to models that support them, and that errors reach the
+        UI with actionable text.
+    - path: "app/src/**"
+      instructions: >-
+        Vanilla JS window and CSS. Check DOM XSS (never inject page or model
+        text with innerHTML), keyboard and ARIA behaviour on tabs and dialogs,
+        state matching the real Tauri command output (the ?mock=1 transport
+        must stay faithful), and that the dark theme tokens and status colours
+        are preserved.
+    - path: "app/tests/**"
+      instructions: >-
+        Playwright UI tests run against the mock transport. Check tests assert
+        user-visible behaviour and do not hard-code transient timing.
+    - path: "docs/**"
+      instructions: >-
+        Check that docs match the code and the changelog/GIF rules.
