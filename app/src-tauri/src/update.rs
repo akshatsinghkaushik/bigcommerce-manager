@@ -99,28 +99,44 @@ pub fn previous_bundle(installed: &Path) -> PathBuf {
 /// was installed. The old bundle is kept beside it until the new one has
 /// started, so a failed start does not cost the user their working app.
 pub fn install_macos(archive: &Path, installed: &Path) -> Result<PathBuf, String> {
-    let staging = archive.parent().ok_or("the download has no folder")?.join("unpacked");
+    let folder = installed.parent().ok_or("the app has no folder")?.to_path_buf();
+    if !is_writable(&folder) {
+        return Err(format!("the app cannot write to {}. Move the app to Applications and try again.", folder.display()));
+    }
+    // Stage on the same filesystem as the installed app, so the final rename
+    // into place cannot fail across mount points.
+    let staging = folder.join(format!(".bcm-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
     let status = std::process::Command::new("unzip").arg("-qo").arg(archive).arg("-d").arg(&staging).status();
     match status {
         Ok(s) if s.success() => {}
-        Ok(s) => return Err(format!("the download could not be unpacked (unzip exited {s})")),
-        Err(e) => return Err(e.to_string()),
+        Ok(s) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("the download could not be unpacked (unzip exited {s})"));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e.to_string());
+        }
     }
-    let unpacked = find_app(&staging).ok_or("the download holds no app bundle")?;
-    let folder = installed.parent().ok_or("the app has no folder")?.to_path_buf();
-    if !is_writable(&folder) {
-        return Err(format!("the app cannot write to {}. Move the app to Applications and try again.", folder.display()));
-    }
+    let unpacked = match find_app(&staging) {
+        Some(app) => app,
+        None => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err("the download holds no app bundle".to_string());
+        }
+    };
     let previous = previous_bundle(installed);
     let _ = std::fs::remove_dir_all(&previous);
     std::fs::rename(installed, &previous).map_err(|e| format!("the running app could not be moved aside: {e}"))?;
     if let Err(e) = std::fs::rename(&unpacked, installed) {
         let _ = std::fs::rename(&previous, installed);
+        let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("the new app could not be moved into place: {e}"));
     }
-    Ok(unpacked)
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(installed.to_path_buf())
 }
 
 /// Start the app at `bundle` once this process has exited, through a shell

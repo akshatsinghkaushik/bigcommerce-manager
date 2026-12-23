@@ -58,10 +58,15 @@ const __bc = (() => {
     return out;
   }
 
-  function deepQuery(doc, selector) {
+  function deepQuery(doc, selector, visibleOnly) {
     for (const root of roots(doc)) {
-      let hit = null;
-      try { hit = root.querySelector(selector); } catch (e) { throw new Error('bad selector: ' + selector); }
+      let list = null;
+      try { list = Array.from(root.querySelectorAll(selector)); } catch (e) { throw new Error('bad selector: ' + selector); }
+      if (!visibleOnly) {
+        if (list[0]) return list[0];
+        continue;
+      }
+      const hit = list.find((el) => shown(el));
       if (hit) return hit;
     }
     return null;
@@ -117,6 +122,24 @@ const __bc = (() => {
       .find((line) => line.length > 0);
     if (first) return first.slice(0, 90);
     return coll(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || el.value).slice(0, 90);
+  }
+
+  // A stable identity that does not depend on the field's current value: an
+  // input with no label, placeholder, title, alt or name gets no name here
+  // rather than falling back to its text.
+  function stableNameOf(el) {
+    const al = el.getAttribute('aria-label');
+    if (al) return coll(al);
+    const lb = el.labels && el.labels[0] ? coll(el.labels[0].innerText) : '';
+    if (lb) return lb;
+    if (el.tagName === 'SELECT') {
+      return coll(el.getAttribute('aria-label') || el.getAttribute('name') || '') || 'select';
+    }
+    return coll(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '').slice(0, 90);
+  }
+
+  function identOf(el) {
+    return { role: roleOf(el), tag: (el.tagName || '').toLowerCase(), type: el.type || '', name: stableNameOf(el) };
   }
 
   function stateOf(el) {
@@ -179,6 +202,9 @@ const __bc = (() => {
   }
 
   function fieldValue(el) {
+    if (el.isContentEditable) {
+      try { return String(el.innerText != null ? el.innerText : (el.textContent || '')); } catch (e) { return null; }
+    }
     if (el.value === undefined || el.value === null) return null;
     if (el.type === 'password') return null;
     return String(el.value);
@@ -197,18 +223,111 @@ const __bc = (() => {
     return !!el.isContentEditable;
   }
 
+  // The current offset of a document inside the top-level viewport, read from
+  // the live frame rectangles. reveal() can scroll a parent frame after docs()
+  // recorded the old offsets, so callers measure again after scrolling.
+  function frameOffset(d) {
+    let ox = 0, oy = 0;
+    let win = d.win;
+    let guard = 0;
+    while (win && win !== window.top && guard++ < 8) {
+      let fe = null;
+      try { fe = win.frameElement; } catch (e) { break; }
+      if (!fe) break;
+      const r = fe.getBoundingClientRect();
+      ox += r.left + (fe.clientLeft || 0);
+      oy += r.top + (fe.clientTop || 0);
+      win = fe.ownerDocument.defaultView;
+    }
+    return { ox, oy };
+  }
+
   function pointOf(d, el, scroll) {
-    const r = scroll ? reveal(d, el) : el.getBoundingClientRect();
+    let r;
+    let ox = d.ox, oy = d.oy;
+    if (scroll) {
+      r = reveal(d, el);
+      const off = frameOffset(d);
+      ox = off.ox;
+      oy = off.oy;
+    } else {
+      r = el.getBoundingClientRect();
+    }
     return {
-      x: Math.round(d.ox + r.left + Math.max(Math.min(r.width / 2, r.width - 2), 2)),
-      y: Math.round(d.oy + r.top + Math.max(Math.min(r.height / 2, r.height - 2), 2)),
+      x: Math.round(ox + r.left + Math.max(Math.min(r.width / 2, r.width - 2), 2)),
+      y: Math.round(oy + r.top + Math.max(Math.min(r.height / 2, r.height - 2), 2)),
       w: Math.round(r.width),
       h: Math.round(r.height),
-      box: [Math.round(d.ox + r.left), Math.round(d.oy + r.top), Math.round(r.width), Math.round(r.height)],
+      box: [Math.round(ox + r.left), Math.round(oy + r.top), Math.round(r.width), Math.round(r.height)],
     };
   }
 
-  let markerSeq = 0;
+  // The counter lives on the window, so markers stay unique across probe calls
+  // even though a new copy of this library is injected each time. Old markers
+  // are never cleared or reused: an undo recipe may still point at one.
+  let markerSeq = Number(window.__bcMarkerSeq) || 0;
+
+  // One ownership index per probe call: marker -> element, or null when more
+  // than one element carries it. Avoids a whole-page walk per shadow control.
+  let markerOwners = null;
+
+  function markerIndex() {
+    const owners = new Map();
+    for (const d of docs()) {
+      for (const root of roots(d.doc)) {
+        let found = [];
+        try { found = Array.from(root.querySelectorAll('[data-bc-ref]')); } catch (e) {}
+        for (const el of found) {
+          const m = el.getAttribute('data-bc-ref');
+          if (!m) continue;
+          owners.set(m, owners.has(m) ? null : el);
+        }
+      }
+    }
+    return owners;
+  }
+
+  // Reuse the element's own marker when it still identifies only this element;
+  // otherwise allocate a marker no other element carries. Markers from earlier
+  // probe calls stay on the page because undo recipes may refer to them.
+  function markerFor(el) {
+    if (!markerOwners) markerOwners = markerIndex();
+    const existing = el.getAttribute('data-bc-ref');
+    if (existing && markerOwners.get(existing) === el) return existing;
+    let n = markerSeq;
+    for (;;) {
+      n++;
+      const m = 'r' + n;
+      if (markerOwners.get(m) === undefined) {
+        markerSeq = n;
+        window.__bcMarkerSeq = n;
+        try { el.setAttribute('data-bc-ref', m); } catch (e) {}
+        markerOwners.set(m, el);
+        return m;
+      }
+    }
+  }
+
+  // A shadow element has no child-index path from the document. Give it a
+  // marker and return m only, never a path relative to its shadow root.
+  function refOf(el, f) {
+    if (inShadow(el)) return { f, m: markerFor(el) };
+    return { f, p: pathOf(el) };
+  }
+
+  // Resolve a concrete element from either a child-index path or a marker.
+  function resolve(d, ref) {
+    if (ref && ref.p) return at(d.doc, ref.p);
+    if (ref && ref.m) return deepQuery(d.doc, '[data-bc-ref="' + ref.m + '"]');
+    return null;
+  }
+
+  function rowTextOf(el) {
+    let tr = null;
+    try { tr = el.closest('tr'); } catch (e) {}
+    if (!tr) return undefined;
+    return coll(tr.innerText).slice(0, 120);
+  }
 
   function scan(opts) {
     opts = opts || {};
@@ -244,6 +363,7 @@ const __bc = (() => {
             if (!tbody) return undefined;
             return Array.prototype.indexOf.call(tbody.children, n);
           })(),
+          rowText: rowTextOf(el),
           options: el.tagName === 'SELECT' ? Array.from(el.options).slice(0, 60).map((o) => ({ text: coll(o.text).slice(0, 60), value: String(o.value).slice(0, 60), selected: o.selected })) : undefined,
           x: pt.x,
           y: pt.y,
@@ -252,9 +372,7 @@ const __bc = (() => {
         if (!item.p) {
           // A shadow element has no child-index path from the document, so it
           // carries a marker attribute and is found by it next time.
-          const marker = 'r' + (++markerSeq);
-          el.setAttribute('data-bc-ref', marker);
-          item.m = marker;
+          item.m = markerFor(el);
         }
         const href = el.getAttribute('href');
         if (href && el.tagName === 'A') item.href = href;
@@ -345,10 +463,10 @@ const __bc = (() => {
     const ds = docs();
     const d = ds[Number(ref.f)];
     if (!d) return { ok: false, reason: 'frame gone' };
-    const el = ref.p ? at(d.doc, ref.p) : deepQuery(d.doc, `[data-bc-ref="${ref.m}"]`);
+    const el = resolve(d, ref);
     if (!el) return { ok: false, reason: 'element gone' };
     const pt = pointOf(d, el, true);
-    return { ok: true, f: Number(ref.f), p: ref.p ? pathOf(el) : undefined, m: ref.m, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
+    return { ok: true, f: Number(ref.f), p: !inShadow(el) ? pathOf(el) : undefined, m: inShadow(el) ? (ref.m || el.getAttribute('data-bc-ref') || undefined) : undefined, name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, href: el.getAttribute('href') || undefined, rowText: rowTextOf(el), ...checkedState(el), ...pt };
   }
 
   // Focus the element itself rather than clicking its coordinates, which can
@@ -357,7 +475,7 @@ const __bc = (() => {
     const ds = docs();
     const d = ds[Number(q.f)];
     if (!d) return { ok: false, reason: 'frame gone' };
-    const el = q.p ? at(d.doc, q.p) : deepQuery(d.doc, `[data-bc-ref="${q.m}"]`);
+    const el = resolve(d, q);
     if (!el) return { ok: false, reason: 'element gone' };
     try { el.scrollIntoView({ block: 'center' }); } catch (e) {}
     try { el.focus(); } catch (e) {}
@@ -369,13 +487,17 @@ const __bc = (() => {
     return coll(nameOf(el)).toLowerCase() === need || coll(el.innerText).toLowerCase() === need;
   }
 
-  function firstMatch(ds, need) {
-    for (const pass of [0, 1]) {
+  function disabledOf(el) {
+    try { return !!el.disabled || el.getAttribute('aria-disabled') === 'true'; } catch (e) { return false; }
+  }
+
+  function firstMatch(ds, need, exact) {
+    for (const pass of exact ? [0] : [0, 1]) {
       for (let fi = 0; fi < ds.length; fi++) {
         let list = [];
         try { list = Array.from(ds[fi].doc.querySelectorAll(INTER)); } catch (e) { continue; }
         for (const el of list) {
-          if (!shown(el)) continue;
+          if (!shown(el) || disabledOf(el)) continue;
           if (pass === 0 ? matches(el, need) : coll(nameOf(el) + ' ' + el.innerText).toLowerCase().indexOf(need) !== -1) {
             return { f: fi, p: pathOf(el), el, d: ds[fi] };
           }
@@ -390,7 +512,9 @@ const __bc = (() => {
       for (const label of labels) {
         if (!shown(label)) continue;
         if (coll(label.innerText).toLowerCase() === need) {
-          return { f: fi, p: pathOf(label.control || label), el: label.control || label, d: ds[fi] };
+          const control = label.control || label;
+          if (disabledOf(control)) continue;
+          return { f: fi, p: pathOf(control), el: control, d: ds[fi] };
         }
       }
     }
@@ -412,12 +536,12 @@ const __bc = (() => {
         const d = ds[i];
         if (!d) continue;
         let el = null;
-        try { el = deepQuery(d.doc, q.selector); } catch (e) {
+        try { el = deepQuery(d.doc, q.selector, true); } catch (e) {
           if (!byRole) throw new Error('bad selector: ' + q.selector);
         }
         if (el && shown(el)) {
           const pt = pointOf(d, el, true);
-          return { ok: true, f: i, p: pathOf(el), name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
+          return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
         }
       }
       if (byRole) {
@@ -436,7 +560,7 @@ const __bc = (() => {
         if (hits.length === 1) {
           const { i, e } = hits[0];
           const pt = pointOf(ds[i], e, true);
-          return { ok: true, f: i, p: pathOf(e), name: nameOf(e), role: roleOf(e), value: fieldValue(e), typeable: typeable(e), ...pt };
+          return { ok: true, ...refOf(e, i), name: nameOf(e), role: roleOf(e), ident: identOf(e), value: fieldValue(e), typeable: typeable(e), editable: !!e.isContentEditable, disabled: disabledOf(e), ...checkedState(e), ...pt };
         }
         if (hits.length > 1) {
           const names = hits.slice(0, 10).map(({ e }) => '"' + nameOf(e) + '"').join(', ');
@@ -447,10 +571,11 @@ const __bc = (() => {
       return { ok: false, reason: 'no visible element matches ' + q.selector };
     }
     if (q.text) {
-      const hit = firstMatch(ds, coll(q.text).toLowerCase());
+      const hit = firstMatch(ds, coll(q.text).toLowerCase(), !!q.exact);
       if (!hit) return { ok: false, reason: 'no element with text ' + q.text };
       const pt = pointOf(hit.d, hit.el, true);
-      return { ok: true, f: hit.f, p: pathOf(hit.el), name: nameOf(hit.el), role: roleOf(hit.el), value: fieldValue(hit.el), typeable: typeable(hit.el), ...pt };
+      const el = hit.el;
+      return { ok: true, ...refOf(el, hit.f), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, disabled: disabledOf(el), ...checkedState(el), ...pt };
     }
     if (q.focused) {
       for (let i = ds.length - 1; i >= 0; i--) {
@@ -460,7 +585,7 @@ const __bc = (() => {
         while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
         if (!shown(el)) continue;
         const pt = pointOf(ds[i], el, true);
-        return { ok: true, f: i, p: inShadow(el) ? undefined : pathOf(el), m: el.getAttribute('data-bc-ref') || undefined, name: nameOf(el), role: roleOf(el), value: fieldValue(el), typeable: typeable(el), ...checkedState(el), ...pt };
+        return { ok: true, ...refOf(el, i), name: nameOf(el), role: roleOf(el), ident: identOf(el), value: fieldValue(el), typeable: typeable(el), editable: !!el.isContentEditable, ...checkedState(el), ...pt };
       }
       return { ok: false, reason: 'no field is focused; click one first or give ref, selector or text' };
     }
@@ -513,8 +638,7 @@ const __bc = (() => {
           value: el.value === undefined ? null : String(el.value),
           type: el.type || null,
           checked: el.type === 'checkbox' || el.type === 'radio' ? !!el.checked : null,
-          p: pathOf(el),
-          f: i,
+          ...refOf(el, i),
         });
       }
       if (rows.length >= limit) break;
@@ -541,8 +665,7 @@ const __bc = (() => {
         const host = el.closest(INTER) || el;
         out.push({
           context: coll(raw).slice(0, 160),
-          f: fi,
-          p: pathOf(host),
+          ...refOf(host, fi),
           role: roleOf(host),
           name: nameOf(host),
         });
@@ -555,17 +678,23 @@ const __bc = (() => {
     const ds = docs();
     const d = ds[Number(ref.f)];
     if (!d) return { ok: false, reason: 'frame gone' };
-    const el = at(d.doc, ref.p);
+    const el = resolve(d, ref);
     if (!el) return { ok: false, reason: 'element gone' };
+    if (el.tagName !== 'SELECT' || !el.options) {
+      return { ok: false, reason: '"' + nameOf(el) + '" is not a select' };
+    }
     const value = ref.value;
     // A caller usually has the option's label, not its value: match the text
     // when the value itself selects nothing.
     let pick = String(value);
-    if (el.options && !Array.from(el.options).some((o) => o.value === pick)) {
-      const byText = Array.from(el.options).find(
-        (o) => coll(o.text).toLowerCase() === String(value).toLowerCase(),
-      );
-      if (byText) pick = byText.value;
+    const options = Array.from(el.options);
+    if (!options.some((o) => o.value === pick)) {
+      const byText = options.find((o) => coll(o.text).toLowerCase() === String(value).toLowerCase());
+      if (!byText) {
+        const names = options.slice(0, 12).map((o) => coll(o.text)).join(', ');
+        return { ok: false, reason: 'select has no option "' + value + '"; options: ' + names };
+      }
+      pick = byText.value;
     }
     const proto = Object.getPrototypeOf(el);
     const desc = Object.getOwnPropertyDescriptor(proto, 'value');
@@ -583,7 +712,7 @@ const __bc = (() => {
     const ds = docs();
     const d = ds[Number(ref.f)];
     if (!d) return { ok: false, reason: 'frame gone' };
-    const el = at(d.doc, ref.p);
+    const el = resolve(d, ref);
     if (!el) return { ok: false, reason: 'element gone' };
     try { el.focus(); } catch (e) {}
     if (el.isContentEditable) el.textContent = '';
@@ -605,7 +734,7 @@ const __bc = (() => {
     const ds = docs();
     const d = ds[Number(ref.f)];
     if (!d) return { ok: false, reason: 'frame gone' };
-    let el = at(d.doc, ref.p);
+    let el = resolve(d, ref);
     if (!el) return { ok: false, reason: 'element gone' };
     if (el.tagName === 'LABEL' && el.control) el = el.control;
     const want = ref.checked === undefined ? !el.checked : !!ref.checked;
@@ -694,14 +823,14 @@ const __bc = (() => {
       if (!hit) return null;
       return hit.el.tagName === 'LABEL' && hit.el.control ? hit.el.control : hit.el;
     }
-    if (q.f != null && q.p) {
+    if (q.f != null && (q.p || q.m)) {
       const d = ds[Number(q.f)];
-      return d ? at(d.doc, q.p) : null;
+      return d ? resolve(d, q) : null;
     }
     if (q.selector) {
       for (const d of ds) {
         let el = null;
-        try { el = deepQuery(d.doc, q.selector); } catch (e) { throw new Error('bad selector: ' + q.selector); }
+        try { el = deepQuery(d.doc, q.selector, true); } catch (e) { throw new Error('bad selector: ' + q.selector); }
         if (el && shown(el)) return el;
       }
       return null;
@@ -713,5 +842,5 @@ const __bc = (() => {
     return null;
   }
 
-  return { docs, scan, sig, locate, focus, seek, text, links, query, find, setValue, clearField, setChecked, setCheckedMany, readChecked, scroll, node, roleOf, typeable, checkedState };
+  return { docs, scan, sig, locate, focus, seek, text, links, query, find, setValue, clearField, setChecked, setCheckedMany, readChecked, scroll, node, roleOf, typeable, checkedState, fieldValue };
 })();

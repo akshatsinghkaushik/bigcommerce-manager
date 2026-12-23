@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import json
 import pathlib
+import queue
 import subprocess
 import sys
+import threading
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BINARY = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "target" / "release" / "bigcommerce-manager"
@@ -39,10 +42,30 @@ def main() -> int:
         assert process.stdin is not None and process.stdout is not None
         process.stdin.write("\n".join(json.dumps(message) for message in MESSAGES) + "\n")
         process.stdin.flush()
+        # A reader thread drains buffered lines; select() would wait on an empty
+        # OS pipe while Python already holds the next reply.
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def pump() -> None:
+            assert process.stdout is not None
+            for line in process.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
         replies = {}
-        for _ in range(3):
-            line = process.stdout.readline()
-            if not line:
+        deadline = time.monotonic() + 30
+        while len(replies) < 3:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("timed out waiting for MCP replies", file=sys.stderr)
+                return 1
+            try:
+                line = lines.get(timeout=remaining)
+            except queue.Empty:
+                print("timed out waiting for MCP replies", file=sys.stderr)
+                return 1
+            if line is None:
                 break
             reply = json.loads(line)
             if "id" in reply:

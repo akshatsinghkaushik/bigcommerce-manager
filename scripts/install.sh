@@ -32,7 +32,7 @@ else
 fi
 
 say "3/4 build"
-cargo build --release --manifest-path "$DIR/Cargo.toml"
+cargo build --release --manifest-path "$DIR/Cargo.toml" --target-dir "$DIR/target"
 mkdir -p "$BIN_DIR"
 cp "$DIR/target/release/bigcommerce-manager" "$BIN_DIR/bigcommerce-manager"
 echo "installed $BIN_DIR/bigcommerce-manager"

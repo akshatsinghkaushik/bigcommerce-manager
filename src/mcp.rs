@@ -40,8 +40,10 @@ fn handle(ops: &mut AdminOps, msg: &Value) -> Option<Value> {
     let result = match method {
         "initialize" => {
             let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL);
+            // Repeat the client's version only when it is the one implemented.
+            let protocol = if requested == PROTOCOL { requested } else { PROTOCOL };
             Ok(json!({
-                "protocolVersion": requested,
+                "protocolVersion": protocol,
                 "capabilities": {
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": false, "listChanged": false },
@@ -156,12 +158,16 @@ fn call(ops: &mut AdminOps, name: &str, a: &Value) -> Result<String> {
         "bc_nav" => text(ops.nav(opt_str(a, "query"))?),
         "bc_access" => {
             let r = ops.access(opt_str(a, "role"));
-            Ok(r.get("markdown").and_then(Value::as_str).unwrap_or("").to_string())
+            let mut text = r.get("markdown").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some(note) = r.get("note").and_then(Value::as_str) {
+                text.push_str("\n\n");
+                text.push_str(note);
+            }
+            Ok(text)
         }
         "bc_config" => {
             if let Some(store) = opt_str(a, "store") {
                 ops.save_store(store)?;
-                return Ok(pretty(&crate::config::load()?.to_json()));
             }
             Ok(pretty(&ops.config().to_json()))
         }

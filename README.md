@@ -150,7 +150,7 @@ bigcommerce-manager login done
 
 ## Develop
 
-Rust 1.88+, Node 22, Chrome.
+Rust 1.92+, Node 22, Chrome.
 
 ```bash
 cargo build --release && cargo test

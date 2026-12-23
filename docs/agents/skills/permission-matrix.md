@@ -13,8 +13,11 @@ Three artefacts describe the control panel, and they age at different speeds:
 | feature inventory | `docs/features/` | any page's controls change |
 | permission matrix | `docs/features/roles/matrix/` | a permission is added, or a page starts or stops respecting one |
 
-They are embedded in the binary at build time, so each rebuild needs a
-`cargo build --release` afterwards.
+The route map `knowledge/navmap.json` and `knowledge/access-control.md` are
+embedded in the binary at build time, so rebuild with `cargo build --release`
+after a crawl or an edit to `access-control.md`. The feature inventory and
+permission matrix are stored under `docs/features/` and read from there; they
+do not need a rebuild.
 
 ## The loop
 

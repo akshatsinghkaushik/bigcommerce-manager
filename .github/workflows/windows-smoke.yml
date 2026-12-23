@@ -30,12 +30,14 @@ jobs:
           if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'the installer did not finish in 3 minutes' }
           "installer exit: $($p.ExitCode)"
           Get-ChildItem C:\bcm -Recurse -ErrorAction SilentlyContinue | Select-Object -First 20 -ExpandProperty FullName
-          $exe = Get-ChildItem C:\bcm -Recurse -Include '*.exe' -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match 'commerce' -and $_.Name -notmatch 'uninstall|updater' } |
-            Select-Object -First 1
-          if (-not $exe) { throw 'nothing was installed into C:\bcm' }
-          "found: $($exe.FullName)"
-          $exe.FullName | Out-File "$env:RUNNER_TEMP\exe.txt" -NoNewline
+          $candidates = @(
+            (Join-Path 'C:\bcm' 'BigCommerce Manager.exe'),
+            (Join-Path 'C:\bcm' 'bigcommerce-manager-app.exe')
+          )
+          $exe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $exe) { throw "desktop executable not found in C:\bcm (looked for: $($candidates -join ', '))" }
+          "found: $exe"
+          $exe | Out-File "$env:RUNNER_TEMP\exe.txt" -NoNewline
       - name: Start it and keep it up
         shell: powershell
         run: |
@@ -51,6 +53,9 @@ jobs:
         if: always()
         shell: powershell
         run: |
-          $u = Get-ChildItem "$env:PROGRAMFILES" -Recurse -Filter 'uninstall.exe' -ErrorAction SilentlyContinue |
-            Where-Object FullName -match 'BigCommerce' | Select-Object -First 1
-          if ($u) { Start-Process -FilePath $u.FullName -ArgumentList '/S' -Wait }
+          if (Test-Path "$env:RUNNER_TEMP\exe.txt") {
+            $u = Get-ChildItem 'C:\bcm' -Recurse -Filter 'uninstall.exe' -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+            if (-not $u) { throw 'uninstaller not found in C:\bcm after a successful install' }
+            Start-Process -FilePath $u.FullName -ArgumentList '/S' -Wait
+          }

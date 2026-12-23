@@ -47,6 +47,15 @@ impl Mcp {
             if let Ok(reply) = serde_json::from_str::<Value>(line.trim())
                 && reply.get("id") == Some(&json!(1))
             {
+                // A top-level JSON-RPC error is a failed call, not a success
+                // with a missing result. Surface it through the same isError
+                // path a tool failure uses.
+                if let Some(err) = reply.get("error") {
+                    return json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": err.to_string() }],
+                    });
+                }
                 return reply.get("result").cloned().unwrap_or(Value::Null);
             }
         }
@@ -74,9 +83,23 @@ impl Mcp {
             .unwrap_or_else(|| panic!("no {tool} action mentioning {needle} was recorded"))
     }
 
-    fn filter_shows(&mut self, text: &str) -> bool {
-        let (_, page) = self.call("bc_page", json!({ "mode": "elements" }));
-        page.split('\n').any(|line| line.contains("Filter by Keyword") && line.contains(text))
+    /// The current value of the list's filter field, read from a page scan.
+    fn filter_value(&mut self) -> Result<String, String> {
+        let (ok, page) = self.call("bc_page", json!({ "mode": "elements" }));
+        if !ok {
+            return Err(page);
+        }
+        let line = page
+            .lines()
+            .find(|line| {
+                let text = line.trim_start();
+                text.starts_with(|c: char| c.is_ascii_digit())
+                    && text.contains("textbox")
+                    && text.contains("\"Filter by Keyword\"")
+            })
+            .ok_or_else(|| "no \"Filter by Keyword\" field on the page".to_string())?;
+        let value = line.find("value=").map(|i| &line[i + 6..]).unwrap_or("");
+        Ok(value.split(']').next().unwrap_or("").to_string())
     }
 }
 
@@ -104,19 +127,29 @@ fn typed_text_is_put_back_and_can_be_applied_again() {
         return;
     }
     let mut mcp = mcp();
+    let original = mcp.filter_value().expect("the filter value before typing");
     let (ok, typed) = mcp.call("bc_type", json!({ "text": "Filter by Keyword", "value": "zz-revert-probe" }));
     assert!(ok, "typing the filter failed: {typed}");
-    assert!(mcp.filter_shows("zz-revert-probe"), "the filter did not take the text");
+    assert_eq!(
+        mcp.filter_value().expect("the filter after typing"),
+        "zz-revert-probe",
+        "the filter did not take the text"
+    );
     let typed = mcp.newest("type", "zz-revert-probe");
 
     let (ok, put_back) = mcp.call("bc_revert", json!({ "seq": typed }));
     assert!(ok, "putting the text back failed: {put_back}");
-    assert!(!mcp.filter_shows("zz-revert-probe"), "the text is still in the filter");
+    let after = mcp.filter_value().expect("the filter after the revert");
+    assert_eq!(after, original, "the filter did not return to its earlier value");
 
     let put_back = mcp.newest("revert", &typed.to_string());
     let (ok, applied) = mcp.call("bc_revert", json!({ "seq": put_back }));
     assert!(ok, "applying the text again failed: {applied}");
-    assert!(mcp.filter_shows("zz-revert-probe"), "the text did not come back");
+    assert_eq!(
+        mcp.filter_value().expect("the filter after re-applying"),
+        "zz-revert-probe",
+        "the text did not come back"
+    );
 
     let (ok, refused) = mcp.call("bc_revert", json!({ "seq": typed }));
     assert!(!ok && refused.contains("not_the_newest"), "the original should point at its newest action: {refused}");

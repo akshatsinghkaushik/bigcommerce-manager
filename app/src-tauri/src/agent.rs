@@ -179,8 +179,9 @@ fn attach(manager: &Manager, turn: &Turn, path: &str, history: &mut Vec<Value>, 
 }
 
 /// A model often names a field nearly right, or not at all. Find the field it
-/// meant on the page and make the call again.
-fn with_real_label(manager: &Manager, name: &str, args: &Value) -> Result<Option<Result<String, String>>, String> {
+/// meant on the page and make the call again. Returns the arguments the retry
+/// used, so the recorded step names the label that actually worked.
+fn with_real_label(manager: &Manager, name: &str, args: &Value) -> Result<Option<(Value, Result<String, String>)>, String> {
     let role = match name {
         "bc_type" => "textbox",
         "bc_select" => "combobox",
@@ -195,7 +196,8 @@ fn with_real_label(manager: &Manager, name: &str, args: &Value) -> Result<Option
         map.remove("selector");
         map.insert("text".into(), json!(label));
     }
-    Ok(Some(manager.with(|m| m.call(name, again))?))
+    let answer = manager.with(|m| m.call(name, again.clone()))?;
+    Ok(Some((again, answer)))
 }
 
 /// The request body for one model call. llama.cpp is told not to think through
@@ -225,7 +227,22 @@ pub fn chat_body(target: &ChatTarget, messages: Vec<Value>, tools: Value) -> Val
 /// server's message, because that is where Ollama says a model has no tools or
 /// the key was rejected.
 pub async fn complete(target: &ChatTarget, body: &Value) -> Result<Value, String> {
-    let mut request = reqwest::Client::new().post(&target.url).json(body);
+    // Bounded so a stalled server cannot hold the turn forever. The total
+    // timeout is generous enough for a slow local model to finish a reply.
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(300))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
+    if target.provider == Provider::OllamaCloud {
+        if let Err(why) = super::ollama::cloud_root() {
+            return Err(why);
+        }
+    }
+    let mut request = client.post(&target.url).json(body);
     if let Some(key) = &target.api_key {
         request = request.bearer_auth(key);
     }
@@ -302,11 +319,23 @@ pub async fn run_turn(
                 }
             }
         }
+        // The model also cannot run more calls than the turn allows.
+        if steps.len() >= MAX_CALLS {
+            return Ok((format!("I stopped after {MAX_CALLS} actions without finishing. The last actions are in the timeline."), steps));
+        }
         turn.thinking.store(true, Ordering::SeqCst);
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
         messages.extend(history.iter().cloned());
         let body = chat_body(target, messages, without_a_third_read(tool_specs(&tools, user_text), &steps));
-        let reply = complete(target, &body).await?;
+        // Dropping the request future cancels the request, so Stop works while
+        // the model is still answering.
+        let reply = tokio::select! {
+            reply = complete(target, &body) => reply?,
+            _ = wait_for_stop(stop) => {
+                turn.thinking.store(false, Ordering::SeqCst);
+                return Ok((stopped(&steps), steps));
+            }
+        };
 
         turn.thinking.store(false, Ordering::SeqCst);
         let message = reply
@@ -373,6 +402,7 @@ pub async fn run_turn(
                 .or_else(|| repeat_refusal(user_text, &name, reverted))
                 .or_else(|| same_again(last.as_deref(), &name, &key));
             last = Some(key.clone());
+            let mut used_args = args.clone();
             let (text, ok) = if let Some(why) = blocked {
                 (why, false)
             } else if repeats_failure(&failed, &name, &key) {
@@ -384,8 +414,13 @@ pub async fn run_turn(
                 match manager.with(|m| m.call(&name, args.clone()))? {
                     Ok(text) => (text, true),
                     Err(text) => match with_real_label(manager, &name, &args)? {
-                        Some(Ok(text)) => (text, true),
-                        Some(Err(text)) => (text, false),
+                        Some((again, answer)) => {
+                            used_args = again;
+                            match answer {
+                                Ok(text) => (text, true),
+                                Err(text) => (text, false),
+                            }
+                        }
                         None => (text, false),
                     },
                 }
@@ -407,18 +442,29 @@ pub async fn run_turn(
             }
             // A filter or a page turn changes the rows, so they are read at once:
             // a model that read before acting would answer from the old ones.
+            // Keep the read as its own step after the action that caused it.
+            let mut follow_up = None;
             if ok && (name == "bc_next_page" || (name == "bc_type" && args["submit"] == true)) {
                 if let Ok(rows) = manager.with(|m| m.call("bc_query", json!({ "selector": ROWS })))? {
                     text = format!("{}\nThe list now shows:\n{}", compact(&text), compact(&rows));
+                    follow_up = Some(Step {
+                        tool: "bc_query".to_string(),
+                        args: json!({ "selector": ROWS }),
+                        ok: true,
+                        summary: compact(&rows).chars().take(400).collect(),
+                    });
                 }
             }
             turn.closed(index, ok, &text, started.elapsed().as_millis() as u64);
             steps.push(Step {
                 tool: name.clone(),
-                args: args.clone(),
+                args: used_args,
                 ok,
                 summary: text.chars().take(400).collect(),
             });
+            if let Some(step) = follow_up {
+                steps.push(step);
+            }
             if ok && name == "bc_revert" {
                 reverted += 1;
             }
@@ -457,6 +503,12 @@ pub fn describe(steps: &[Step]) -> String {
         if steps.len() == 1 { "" } else { "s" },
         failed
     )
+}
+
+async fn wait_for_stop(stop: &AtomicBool) {
+    while !stop.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }
 
 fn stopped(steps: &[Step]) -> String {

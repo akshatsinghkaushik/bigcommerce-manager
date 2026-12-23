@@ -130,6 +130,7 @@ export class Audit {
     const kind = this.kind(line);
     const card = el('li', `step ${line.ok ? 'ok' : 'failed'}`);
     card.dataset.seq = line.seq || '';
+    card._line = line;
     card.append(this.stepRow(line, kind));
     const body = el('div', 'step-body');
     body.hidden = true;
@@ -241,8 +242,23 @@ export class Audit {
         this.notify({ what: 'This action could not be put back', why: String(body.error || result.text), kind: 'error', ttl: null });
       }
       await this.changed();
+      this.refreshTurnCards();
     } catch (error) {
       this.notify({ what: 'Putting the action back failed', why: String(error), kind: 'error', ttl: null });
+    }
+  }
+
+  /// Chat cards keep their own copy of the action line they were drawn from.
+  /// After a revert, redraw their revert controls from the fresh action state.
+  refreshTurnCards() {
+    for (const card of document.querySelectorAll('.turn .step')) {
+      const line = card._line;
+      if (!line || line.seq == null) continue;
+      const fresh = this.lines.find((entry) => entry.seq === line.seq && (entry.run || '') === (line.run || '')) || line;
+      card._line = fresh;
+      const area = card.querySelector('.step-body .revert');
+      if (!area) continue;
+      area.replaceWith(this.revertArea(fresh));
     }
   }
 
@@ -267,6 +283,8 @@ export class Audit {
       row.append(no, yes);
     });
     dialog.append(row);
+    // Reset the reused dialog, so a previous yes cannot survive Escape.
+    dialog.returnValue = 'cancel';
     dialog.showModal();
     return answer;
   }
@@ -290,14 +308,17 @@ export class Audit {
   }
 
   async liveTurn() {
-    if (!this.turn) return;
+    const turn = this.turn;
+    if (!turn) return;
     let state;
     try {
       state = await this.invoke('turn_state');
     } catch (error) {
       return;
     }
-    this.drawTurn(this.turn, state);
+    // The turn may have ended or been replaced while the reply was pending.
+    if (this.turn !== turn) return;
+    this.drawTurn(turn, state);
   }
 
   drawTurn(block, state) {

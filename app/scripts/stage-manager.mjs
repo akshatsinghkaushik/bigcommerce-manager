@@ -31,16 +31,28 @@ if (triple === 'universal-apple-darwin') {
   process.exit(1);
 }
 
+// The Tauri CLI exports TAURI_ENV_TARGET_TRIPLE for native builds too, so a
+// triple equal to the host may still have been built into target/release.
+const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+const hostTriple = process.platform === 'darwin'
+  ? `${arch}-apple-darwin`
+  : process.platform === 'win32'
+    ? `${arch}-pc-windows-msvc`
+    : `${arch}-unknown-linux-gnu`;
+const name = (triple || hostTriple).includes('windows') ? 'bigcommerce-manager.exe' : 'bigcommerce-manager';
+
+// An explicit cross-target must use that target's build; a native build may
+// fall back to the host's own target directory.
 const candidates = [
-  join(root, 'target', triple, 'release', 'bigcommerce-manager'),
-  join(root, 'target', triple, 'release', 'bigcommerce-manager.exe'),
-  join(root, 'target', 'release', 'bigcommerce-manager'),
-  join(root, 'target', 'release', 'bigcommerce-manager.exe'),
-].filter((path) => !triple.startsWith('universal'));
+  ...(triple ? [join(root, 'target', triple, 'release', name)] : []),
+  ...(!triple || triple === hostTriple ? [join(root, 'target', 'release', name)] : []),
+];
 
 const source = candidates.find((path) => existsSync(path));
 if (!source) {
-  console.error('stage-manager: build the manager first: cargo build --release (repository root)');
+  console.error(triple
+    ? `stage-manager: build the manager for ${triple} first: cargo build --release --target ${triple} (repository root)`
+    : 'stage-manager: build the manager first: cargo build --release (repository root)');
   process.exit(1);
 }
 mkdirSync(join('src-tauri', 'bin'), { recursive: true });

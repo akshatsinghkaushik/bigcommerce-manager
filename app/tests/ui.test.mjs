@@ -13,11 +13,9 @@ let server;
 let browser;
 let page;
 
-const until = (condition, message) => {
-  page.waitForFunction(condition, null, { timeout: 5000 }).catch((error) => {
-    throw new Error(`${message}: ${error.message}`);
-  });
-};
+const until = (condition, message) => page.waitForFunction(condition, null, { timeout: 5000 }).catch((error) => {
+  throw new Error(`${message}: ${error.message}`);
+});
 
 // Vite is started directly, so killing it kills the server, and on a named
 // address, because `localhost` can mean IPv6 only.
@@ -419,4 +417,41 @@ test('the video tab says when a run has no video yet', async () => {
   await page.click('#view-tab-video');
   await page.waitForFunction(() => !document.querySelector('#video-empty').hidden);
   assert.match(await page.locator('#video-empty').textContent(), /no video yet/i);
+});
+
+test('an Ollama Cloud model that does not report tool support cannot be chosen', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-model');
+  await page.fill('#ollama-key', 'test-key');
+  await page.click('#ollama-key-save');
+  await page.waitForFunction(() => document.querySelector('#model-list input[value="ollama-cloud:capability-unknown"]') !== null);
+  const input = page.locator('#model-list input[value="ollama-cloud:capability-unknown"]');
+  assert.equal(await input.isDisabled(), true);
+  assert.match(await page.locator('#model-list .choice').filter({ has: page.locator('input[value="ollama-cloud:capability-unknown"]') }).textContent(), /tool support unknown/);
+});
+
+test('an update with no download for this platform says so and offers the release page', async () => {
+  await page.goto(`${URL}&noasset=1`, { waitUntil: 'networkidle' });
+  await page.waitForFunction(() => document.querySelector('#store').textContent !== '');
+  await page.click('#settings-btn');
+  await page.click('#stab-updates');
+  await page.click('#check-updates');
+  await page.waitForFunction(() => document.querySelector('#update-facts').textContent.includes('0.1.5'));
+  assert.match(await page.locator('#update-line').textContent(), /no download for this platform/);
+  assert.equal(await page.locator('#from-release').isVisible(), true);
+  assert.equal(await page.locator('#install-update').isVisible(), false);
+});
+
+test('a chat card refreshes its revert control after a revert', async () => {
+  await open();
+  await page.fill('#input', 'Filter the products list to terrarium.');
+  await page.click('#send');
+  await page.waitForFunction(() => document.querySelectorAll('.turn .step[data-seq="7"]').length === 1, null, { timeout: 15000 });
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send', null, { timeout: 15000 });
+  await page.click('.turn .step[data-seq="7"] .step-more');
+  await page.click('.turn .step[data-seq="7"] button[aria-label="Revert action #7"]');
+  await page.waitForFunction(() => document.querySelector('.turn .step[data-seq="7"] .revert button')?.textContent === 'Apply again', null, { timeout: 5000 });
+  assert.match(await page.locator('.turn .step[data-seq="7"] .revert').textContent(), /Currently put back/);
+  await page.waitForFunction(() => document.querySelector('#send').textContent === 'Send');
 });

@@ -121,7 +121,8 @@ present at 95% of its published size.
 | Ollama Cloud | lists `https://ollama.com/v1/models` and calls `/v1/chat/completions` with the API key | an API key from ollama.com, pasted under Settings, Model, Ollama |
 
 A local Ollama model whose capabilities do not include `tools` is listed but
-greyed out with "no tool support". `OLLAMA_API_KEY` overrides the saved key and
+greyed out with "no tool support". An Ollama Cloud model whose capabilities are
+not reported is greyed out as "tool support unknown" until they are known. `OLLAMA_API_KEY` overrides the saved key and
 `OLLAMA_CLOUD_URL` moves the cloud base. The key is stored in `settings.json`
 with mode 600 and is never shown again in the window.
 
@@ -133,7 +134,7 @@ better tested than another.
 | Every operation, every llama.cpp model | `scripts/eval-models.sh -n 15 all` | the model files. No store |
 | Every operation, one Ollama model | `scripts/eval-models.sh -n 15 ollama-local:<name>` | Ollama running with that model |
 | Every operation, Ollama Cloud | `OLLAMA_API_KEY=... scripts/eval-models.sh -n 15 ollama-cloud:<name>` | an API key. No store |
-| Turns on a real store | `BC_E2E=1 cargo test --release --test agent_loop` | a signed-in store and a running server |
+| Turns on a real store | `cd app/src-tauri && BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1` | a signed-in store and a running server |
 
 What the app does so a small model cannot get it wrong:
 

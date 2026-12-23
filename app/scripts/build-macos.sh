@@ -29,6 +29,6 @@ if [ "$target" = "universal-apple-darwin" ]; then
   cargo build --release --target x86_64-apple-darwin
   npm run tauri build -- --target universal-apple-darwin
 else
-  cargo build --release
+  cargo build --release --target "$target"
   npm run tauri build -- --target "$target"
 fi

@@ -15,12 +15,16 @@ fn op(args: &[&str]) -> (bool, String) {
     (out.status.success(), if stdout.trim().is_empty() { stderr } else { stdout })
 }
 
+/// Every test drives the same Chrome profile, so run them one at a time.
+static BROWSER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn enabled() -> bool {
     std::env::var("BC_E2E").as_deref() == Ok("1")
 }
 
 #[test]
 fn drives_the_control_panel() {
+    let _browser = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         eprintln!("skipped: set BC_E2E=1 with a signed-in store to run this");
         return;
@@ -52,6 +56,7 @@ fn drives_the_control_panel() {
 
 #[test]
 fn attaches_a_file_to_a_file_input() {
+    let _browser = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }
@@ -68,6 +73,7 @@ fn attaches_a_file_to_a_file_input() {
 
 #[test]
 fn stale_refs_are_reported_not_guessed() {
+    let _browser = BROWSER.lock().unwrap_or_else(|e| e.into_inner());
     if !enabled() {
         return;
     }

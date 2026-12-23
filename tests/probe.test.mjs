@@ -47,3 +47,17 @@ test('a control is named by what it is, and pickers are not textboxes', () => {
   assert.equal(bc.roleOf(el('button')), 'button');
   assert.equal(bc.roleOf(el('div', { attrs: { role: 'tab' } })), 'tab');
 });
+
+test('a field reports its value, including a contenteditable field', () => {
+  assert.equal(bc.fieldValue({ tagName: 'INPUT', type: 'text', value: 'hello' }), 'hello');
+  assert.equal(bc.fieldValue({ tagName: 'INPUT', type: 'password', value: 'secret' }), null);
+  assert.equal(
+    bc.fieldValue({ tagName: 'DIV', isContentEditable: true, innerText: 'rich text', textContent: 'rich text' }),
+    'rich text',
+  );
+  assert.equal(
+    bc.fieldValue({ tagName: 'DIV', isContentEditable: true, textContent: 'fallback text' }),
+    'fallback text',
+  );
+  assert.equal(bc.fieldValue({ tagName: 'SELECT', value: 'a' }), 'a');
+});

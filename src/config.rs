@@ -41,7 +41,11 @@ impl Config {
 }
 
 pub fn home() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".to_string()))
+    PathBuf::from(
+        std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".to_string()),
+    )
 }
 
 pub fn path() -> PathBuf {
@@ -52,12 +56,27 @@ pub fn default_profile() -> PathBuf {
     home().join(".local/share/bigcommerce-manager/profile")
 }
 
+/// Read the config file. A missing file is an empty config; an unreadable or
+/// malformed file is an error naming the path, never silently replaced.
+fn read_file(file_path: &std::path::Path) -> Result<FileConfig> {
+    match std::fs::read_to_string(file_path) {
+        Ok(raw) => serde_json::from_str(&raw).map_err(|err| {
+            AppError::new(
+                "bad_config",
+                format!("{} is not valid JSON: {err}. Fix or remove the file.", file_path.display()),
+            )
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(FileConfig::default()),
+        Err(err) => Err(AppError::new(
+            "config_unreadable",
+            format!("could not read {}: {err}", file_path.display()),
+        )),
+    }
+}
+
 pub fn load() -> Result<Config> {
     let file_path = path();
-    let file: FileConfig = std::fs::read_to_string(&file_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let file = read_file(&file_path)?;
     let env = |k: &str| std::env::var(k).ok();
     let profile = env("BC_PROFILE")
         .or(file.profile)
@@ -93,10 +112,7 @@ fn update(change: impl FnOnce(&mut FileConfig)) -> Result<()> {
     if let Some(dir) = file_path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file: FileConfig = std::fs::read_to_string(&file_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let mut file = read_file(&file_path)?;
     change(&mut file);
     std::fs::write(&file_path, serde_json::to_string_pretty(&file).unwrap_or_default())?;
     Ok(())
@@ -115,4 +131,42 @@ pub fn no_store_error() -> AppError {
         "no_store",
         "No store configured. Run with --store https://store-abc.mybigcommerce.com, set BC_STORE_URL, or call bc_config.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_file_is_empty_but_a_broken_one_names_its_path() {
+        let dir = std::env::temp_dir().join(format!("bcm-config-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let missing = dir.join("missing.json");
+        let _ = std::fs::remove_file(&missing);
+        let empty = read_file(&missing).expect("a missing config is an empty config");
+        assert!(empty.store_url.is_none());
+
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "{ \"storeUrl\": \"https://x.test\", }").unwrap();
+        let err = read_file(&broken).expect_err("malformed JSON must be reported");
+        assert_eq!(err.code, "bad_config");
+        assert!(err.message.contains("broken.json"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_store_keeps_the_other_settings() {
+        let dir = std::env::temp_dir().join(format!("bcm-config-keep-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("config.json");
+        std::fs::write(&file, r#"{ "storeUrl": "https://a.test", "profile": "/tmp/p", "headless": false }"#).unwrap();
+        let mut parsed = read_file(&file).unwrap();
+        parsed.store_url = Some("https://b.test".into());
+        std::fs::write(&file, serde_json::to_string_pretty(&parsed).unwrap()).unwrap();
+        let again = read_file(&file).unwrap();
+        assert_eq!(again.store_url.as_deref(), Some("https://b.test"));
+        assert_eq!(again.profile.as_deref(), Some("/tmp/p"));
+        assert_eq!(again.headless, Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

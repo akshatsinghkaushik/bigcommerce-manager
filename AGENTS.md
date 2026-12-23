@@ -10,8 +10,8 @@ Run each of these. A change is not finished while one fails or is skipped.
 
 | Step | Command | Fails when |
 | --- | --- | --- |
-| 1. Tests | `cargo test`, and `cd app/src-tauri && cargo test` | a behaviour you changed broke |
-| 2. Window test, if the window changed | `cd app && npx vite build && node --test tests/ui.test.mjs` | the window no longer does what it says |
+| 1. Tests | `cargo test`, and `(cd app/src-tauri && cargo test)` | a behaviour you changed broke |
+| 2. Window test, if the window changed | `(cd app && npx vite build && node --test tests/ui.test.mjs)` | the window no longer does what it says |
 | 3. Docs | `python3 scripts/check-docs.py` | a tool, command or link in the docs no longer exists |
 | 4. Changelog | a line under `[Unreleased]` in `CHANGELOG.md` | a behaviour changed and nothing says so |
 | 5. The doc that owns the topic | find it in `docs/agents/skills/keeping-docs-current.md` | the prose still describes the old behaviour |
@@ -69,17 +69,17 @@ part of the change. Do them before you report the work as done.
 
 ## Build and test
 
-The code needs Rust 1.88 or newer. It uses let chains, which older compilers
-reject.
+The code needs Rust 1.92 or newer: the manager uses let chains and the locked
+Tauri dependencies in `app/src-tauri/Cargo.lock` require 1.92.
 
 ```bash
 cargo build --release            # manager; re-run after editing knowledge/
 cargo test                       # unit tests, no browser
 node --test tests/probe.test.mjs # in-page classifiers, no browser
-cd app && npm install
-cd app/src-tauri && cargo test    # the app's logic, no browser
-cd app && npx vite build && node --test tests/ui.test.mjs
-npm run tauri build -- --bundles app
+(cd app && npm install)
+(cd app/src-tauri && cargo test)    # the app's logic, no browser
+(cd app && npx vite build && node --test tests/ui.test.mjs)
+(cd app && npm run tauri build -- --bundles app)
 ```
 
 `node scripts/stage-manager.mjs` (run from `app`) must run before the app
@@ -239,8 +239,8 @@ push the tag.
 ## Security
 
 - No credentials in the repository, ever. The test store's passwords live only
-  in chat or in mode-600 files outside the repo. A password that appears in a
-  chat or is echoed into a transcript is exposed: rotate it, do not reuse it.
+  in mode-600 files outside the repo. A password that appears in a chat or is
+  echoed into a transcript is exposed: rotate it, do not reuse it.
 - The manager never signs in on its own; a human signs in once in the profile
   window it opens. It drives its own Chrome profile, not the user's browser.
 - Every call is audited, failures included. Publishing, deleting, charging or

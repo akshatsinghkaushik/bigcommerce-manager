@@ -9,19 +9,34 @@ set -eu
 
 if ! sh scripts/sync-agents.sh --check >/dev/null; then
   sh scripts/sync-agents.sh
-  git add CLAUDE.md GEMINI.md .github/copilot-instructions.md \
-    .cursor .claude/skills .opencode/skills .gemini/skills 2>/dev/null || true
+  # Stage only the generated output files, never whole directories such as .cursor.
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+  list="$tmp/generated-paths"
+  {
+    printf '%s\n' CLAUDE.md GEMINI.md .github/copilot-instructions.md \
+      .cursor/rules/ai-guidelines.mdc
+    git ls-files -- '.cursor/rules/skill-*.mdc' '.claude/skills/*/SKILL.md' \
+      '.opencode/skills/*/SKILL.md' '.gemini/skills/*/SKILL.md'
+    for src in docs/agents/skills/*.md; do
+      [ -f "$src" ] || continue
+      name=$(basename "$src" .md)
+      printf '.claude/skills/%s/SKILL.md\n.opencode/skills/%s/SKILL.md\n.gemini/skills/%s/SKILL.md\n.cursor/rules/skill-%s.mdc\n' \
+        "$name" "$name" "$name" "$name"
+    done
+  } | sort -u | while IFS= read -r path; do
+    if [ -e "$path" ] || git ls-files --error-unmatch -- "$path" >/dev/null 2>&1; then
+      printf '%s\n' "$path"
+    fi
+  done > "$list"
+  while IFS= read -r path; do
+    git add -A -- "$path"
+  done < "$list"
   sh scripts/sync-agents.sh --check || {
     echo "pre-commit: generated agent files are stale" >&2
     exit 1
   }
 fi
 
-python3 scripts/check-docs.py
-
-staged=$(git diff --cached --name-only)
-if echo "$staged" | grep -qE '^(src/|app/src/|app/src-tauri/src/)' &&
-   ! echo "$staged" | grep -q '^CHANGELOG.md'; then
-  echo "pre-commit: CHANGELOG.md must change with src/, app/src/ or app/src-tauri/src/" >&2
-  exit 1
-fi
+# Validates the staged index snapshot, the changelog bullet, and the agent copies.
+sh scripts/check-change.sh staged

@@ -99,20 +99,23 @@ pub fn build(
                 continue;
             }
             // --only rewrites one route and keeps the rest as they were; --retry
-            // keeps whatever already worked and revisits the tail.
+            // keeps whatever already worked and revisits the tail. The routes
+            // --only selects are always inspected again.
             let keep = previous.as_ref().and_then(|p| find_page(p, &path)).filter(|done| {
                 if only.is_some() {
-                    true
+                    false
                 } else {
                     done.get("status").and_then(Value::as_str) == Some("[Supported]")
                 }
             });
             if let Some(done) = keep {
-                    pages_total += 1;
+                pages_total += 1;
+                if done.get("status").and_then(Value::as_str) == Some("[Supported]") {
                     supported += 1;
-                    pages.push(done);
-                    continue;
                 }
+                pages.push(done);
+                continue;
+            }
             pages_total += 1;
             eprint!("{pages_total:>3} {path} ... ");
             let (status, mut entry) = inspect(ops, &label, &path, landing.as_deref());
@@ -199,7 +202,10 @@ fn inspect(ops: &mut AdminOps, label: &str, path: &str, landing: Option<&str>) -
         }
     }
     if let Some(landing) = landing.filter(|_| path.contains("/microapps/")) {
-        let slug = path.rsplit('/').next().unwrap_or_default();
+        // Drop any query or fragment first: the route slug is the last path
+        // segment, and links on the landing page may omit the query entirely.
+        let path_only = path.split(['?', '#']).next().unwrap_or(path);
+        let slug = path_only.rsplit('/').next().unwrap_or_default();
         let selector = format!("a[href*=\"{slug}\"]");
         if ops.goto(landing).is_ok() && ops.click(None, Some(&selector), None).is_ok() {
             let described = describe(ops, label, path);
@@ -221,6 +227,23 @@ fn inspect(ops: &mut AdminOps, label: &str, path: &str, landing: Option<&str>) -
 }
 
 /// Read a page that is already on screen.
+/// Known canonical addresses: a route can land on a child or settings path
+/// and still be that same page. Unrelated redirects (a denied route landing
+/// on the dashboard) are not aliases.
+fn canonical_landing(requested: &str, landed: &str) -> bool {
+    const ALIASES: &[(&str, &str)] = &[
+        ("/manage/products/shared-product-options", "/manage/products/shared-product-options/variant"),
+        ("/manage/microapps/store-profile-ui", "/manage/settings/store-profile"),
+        ("/manage/analytics/insights", "/manage/analytics/insights-purchase"),
+    ];
+    let want = requested.trim_end_matches('/');
+    let got = landed.trim_end_matches('/');
+    want == got
+        || ALIASES
+            .iter()
+            .any(|(from, to)| *from == want && *to == got)
+}
+
 fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
     let path = paths::clean(path);
     let mut entry = json!({
@@ -232,7 +255,7 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
         "tables": 0,
         "notes": [],
     });
-    let page = match ops.page("elements", 600, 800) {
+    let mut page = match ops.page("elements", 600, 800) {
         Ok(page) => page,
         Err(err) => {
             entry["notes"] = json!([format!("scan failed: {err}")]);
@@ -256,6 +279,19 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
         entry["notes"] = json!([format!("redirected to {url}")]);
         return (Status::Todo, entry);
     }
+    // A denied route redirects to the dashboard (or another screen). Do not
+    // record those controls as if they belonged to the requested route.
+    let landed_path = url.split(['?', '#']).next().unwrap_or(url);
+    let landed_path = landed_path
+        .split("://")
+        .nth(1)
+        .and_then(|r| r.find('/').map(|i| &r[i..]))
+        .unwrap_or(landed_path);
+    let requested_path = path.split(['?', '#']).next().unwrap_or(&path);
+    if !canonical_landing(requested_path, landed_path) {
+        entry["notes"] = json!([format!("landed on {url} instead of {path}")]);
+        return (Status::Todo, entry);
+    }
 
     let mut actions: Vec<String> = Vec::new();
     let mut fields: Vec<Value> = Vec::new();
@@ -272,83 +308,19 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
             .unwrap_or(0);
         eprintln!("    elements={total} shell={shell} url={url}");
     }
-    for e in page.get("elements").and_then(Value::as_array).cloned().unwrap_or_default() {
-        // Shell chrome is the same on every page; record the frame, not this.
-        if e.get("f").and_then(Value::as_u64) == Some(0) {
-            continue;
-        }
-        let role = e.get("role").and_then(Value::as_str).unwrap_or("");
-        let name = e.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-        let input_type = e.get("inputType").and_then(Value::as_str).unwrap_or("");
-        match role {
-            "button" | "link" | "menuitem" | "tab" => {
-                if name.is_empty() {
-                    // Icon-only controls still work by ref: count them, so a
-                    // page of them is not mistaken for an empty page.
-                    unnamed += 1;
-                    continue;
-                }
-                if name.len() > 80 {
-                    continue;
-                }
-                // A link inside a data row is a record, not an action. Buttons
-                // stay: plenty of screens lay their toolbar out in a table.
-                if role == "link" && e.get("inTable").and_then(Value::as_bool) == Some(true) {
-                    table_links += 1;
-                    continue;
-                }
-                if !actions.contains(&name) {
-                    actions.push(name);
-                }
-            }
-            "textbox" | "checkbox" | "radio" | "combobox" | "switch" => {
-                let options: Vec<String> = e
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|o| o.get("text").and_then(Value::as_str))
-                            .map(str::to_string)
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                fields.push(json!({
-                    "role": role,
-                    "name": name,
-                    "type": if input_type.is_empty() { role } else { input_type },
-                    "required": e.get("state").and_then(Value::as_array)
-                        .map(|a| a.iter().any(|s| s == "required")).unwrap_or(false),
-                    "options": options,
-                }));
-            }
-            _ => {}
-        }
-        if actions.len() > 60 {
-            break;
-        }
-    }
-    // A slow content frame can land after the first read; look once more before
-    // deciding a page has nothing on it.
+    collect_elements(&page, &mut actions, &mut fields, &mut table_links, &mut unnamed);
+    // A slow content frame can land after the first read; look once more and
+    // use the complete later snapshot before deciding the page is empty.
     if actions.is_empty() && fields.is_empty() {
         crate::browser::sleep(900);
         if let Ok(again) = ops.page("elements", 600, 0) {
-            for e in again.get("elements").and_then(Value::as_array).cloned().unwrap_or_default() {
-                if e.get("f").and_then(Value::as_u64) == Some(0) {
-                    continue;
-                }
-                let role = e.get("role").and_then(Value::as_str).unwrap_or("");
-                let name = e.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-                if name.is_empty() || name.len() > 80 {
-                    continue;
-                }
-                if matches!(role, "button" | "link" | "menuitem" | "tab")
-                    && e.get("inTable").and_then(Value::as_bool) != Some(true)
-                    && !actions.contains(&name)
-                {
-                    actions.push(name);
-                }
-            }
-            if !actions.is_empty() {
+            actions.clear();
+            fields.clear();
+            table_links = 0;
+            unnamed = 0;
+            collect_elements(&again, &mut actions, &mut fields, &mut table_links, &mut unnamed);
+            page = again;
+            if !actions.is_empty() || !fields.is_empty() {
                 notes.push("controls appeared on a second read".to_string());
             }
         }
@@ -356,25 +328,28 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
     // Some screens render their controls lazily, below the fold.
     if actions.is_empty() && fields.is_empty()
         && ops.scroll("bottom", None).is_ok()
-            && let Ok(again) = ops.page("elements", 600, 0) {
-                for e in again.get("elements").and_then(Value::as_array).cloned().unwrap_or_default() {
-                    if e.get("f").and_then(Value::as_u64) == Some(0) {
-                        continue;
-                    }
-                    let role = e.get("role").and_then(Value::as_str).unwrap_or("");
-                    let name = e.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
-                    if name.is_empty() || name.len() > 80 {
-                        continue;
-                    }
-                    let record = role == "link" && e.get("inTable").and_then(Value::as_bool) == Some(true);
-                    if matches!(role, "button" | "link" | "menuitem" | "tab") && !record && !actions.contains(&name) {
-                        actions.push(name);
-                    }
-                }
-                if !actions.is_empty() {
-                    notes.push("controls appear after scrolling".to_string());
-                }
-            }
+        && let Ok(again) = ops.page("elements", 600, 0)
+    {
+        actions.clear();
+        fields.clear();
+        table_links = 0;
+        unnamed = 0;
+        collect_elements(&again, &mut actions, &mut fields, &mut table_links, &mut unnamed);
+        page = again;
+        if !actions.is_empty() || !fields.is_empty() {
+            notes.push("controls appear after scrolling".to_string());
+        }
+    }
+    // Cross-origin frames and pagination come from the latest snapshot too.
+    if let Some(title) = page
+        .get("headings")
+        .and_then(Value::as_array)
+        .and_then(|h| h.first())
+        .and_then(|h| h.get("text"))
+        .and_then(Value::as_str)
+    {
+        entry["title"] = json!(title);
+    }
     if let Some(frames) = page.get("frames").and_then(Value::as_array) {
         let foreign = frames
             .iter()
@@ -428,11 +403,11 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
     // offers. It is a size, not a checklist, and the docs say so.
     let space: u64 = fields_deduped
         .iter()
-        .map(|f| {
+        .fold(1u64, |acc, f| {
             let opts = f.get("options").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-            if opts > 1 { opts as u64 } else { 2 }
+            let factor = if opts > 1 { opts as u64 } else { 2 };
+            acc.saturating_mul(factor)
         })
-        .product::<u64>()
         .min(1_000_000);
     if !fields_deduped.is_empty() {
         entry["optionSpace"] = json!(space);
@@ -449,8 +424,11 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
     }
     if unnamed > 0 && actions_sorted.is_empty() && entry["fields"].as_array().map(|f| f.is_empty()).unwrap_or(true) {
         notes.push(format!("{unnamed} controls with no accessible name, reachable by ref only"));
-        entry["notes"] = json!(notes);
-        return (Status::Supported, entry);
+        entry["notes"] = json!(notes.clone());
+        if !needs_human {
+            entry["notes"] = json!(notes);
+            return (Status::Supported, entry);
+        }
     }
     let status = if needs_human {
         Status::Wip
@@ -462,6 +440,68 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
         Status::Supported
     };
     (status, entry)
+}
+
+/// Read one scan snapshot into the action, field and count lists.
+fn collect_elements(
+    page: &Value,
+    actions: &mut Vec<String>,
+    fields: &mut Vec<Value>,
+    table_links: &mut usize,
+    unnamed: &mut usize,
+) {
+    for e in page.get("elements").and_then(Value::as_array).cloned().unwrap_or_default() {
+        // Shell chrome is the same on every page; record the frame, not this.
+        if e.get("f").and_then(Value::as_u64) == Some(0) {
+            continue;
+        }
+        let role = e.get("role").and_then(Value::as_str).unwrap_or("");
+        let name = e.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let input_type = e.get("inputType").and_then(Value::as_str).unwrap_or("");
+        match role {
+            "button" | "link" | "menuitem" | "tab" => {
+                if name.is_empty() {
+                    // Icon-only controls still work by ref: count them, so a
+                    // page of them is not mistaken for an empty page.
+                    *unnamed += 1;
+                    continue;
+                }
+                if name.len() > 80 {
+                    continue;
+                }
+                // A link inside a data row is a record, not an action. Buttons
+                // stay: plenty of screens lay their toolbar out in a table.
+                if role == "link" && e.get("inTable").and_then(Value::as_bool) == Some(true) {
+                    *table_links += 1;
+                    continue;
+                }
+                if !actions.contains(&name) && actions.len() < 60 {
+                    actions.push(name);
+                }
+            }
+            "textbox" | "checkbox" | "radio" | "combobox" | "switch" => {
+                let options: Vec<String> = e
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|o| o.get("text").and_then(Value::as_str))
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                fields.push(json!({
+                    "role": role,
+                    "name": name,
+                    "type": if input_type.is_empty() { role } else { input_type },
+                    "required": e.get("state").and_then(Value::as_array)
+                        .map(|a| a.iter().any(|s| s == "required")).unwrap_or(false),
+                    "options": options,
+                }));
+            }
+            _ => {}
+        }
+    }
 }
 
 fn capture(ops: &mut AdminOps, out_dir: &Path, section: &str, path: &str, status: &Status) -> Option<String> {
@@ -591,14 +631,19 @@ fn render_index(
 ) -> String {
     let heading = match as_role {
         Some(role) => format!(
-            "# Control panel features as {role}\n\nThe same inventory, taken while signed in as {role}. A page that is absent here and present in the administrator inventory is a permission, not a missing feature.\n\n"
+            "# Control panel features as {role}\n\nThe same inventory, taken while signed in as {role}. The route list is the same for every role, so compare status tags and notes with the administrator inventory: a page that is `[Todo]` here and `[Supported]` there needs a permission check, not a missing feature.\n\n"
         ),
         None => String::new(),
     };
     let mut out = heading;
-    out.push_str(
-        "# Control panel features\n\nEvery page in the control panel map, what it offers, and whether the MCP driver can act on it.\n\n## Status\n\n| Tag | Meaning |\n| --- | --- |\n| `[Supported]` | The page loads and its controls resolve, so the driver can operate it today, file uploads included. |\n| `[WIP]` | Reachable, but a cross-origin frame or another hard block stops a full task. |\n| `[Todo]` | Not driveable: a third-party app page installed by its vendor, or a page with nothing to resolve. |\n\nA tag describes the driver, not the platform: `[Supported]` means an agent can see and press the controls, including file inputs and embedded app pages reached through their section. It does not mean every workflow on the page has a documented recipe yet; [../operations/](../operations/README.md) is where those live.\n\n",
-    );
+    let operations_link = if as_role.is_some() {
+        "../../../operations/README.md"
+    } else {
+        "../operations/README.md"
+    };
+    out.push_str(&format!(
+        "# Control panel features\n\nEvery page in the control panel map, what it offers, and whether the MCP driver can act on it.\n\n## Status\n\n| Tag | Meaning |\n| --- | --- |\n| `[Supported]` | The page loads and its controls resolve, so the driver can operate it today, file uploads included. |\n| `[WIP]` | Reachable, but a cross-origin frame or another hard block stops a full task. |\n| `[Todo]` | Not driveable: a third-party app page installed by its vendor, or a page with nothing to resolve. |\n\nA tag describes the driver, not the platform: `[Supported]` means an agent can see and press the controls, including file inputs and embedded app pages reached through their section. It does not mean every workflow on the page has a documented recipe yet; [../operations/]({operations_link}) is where those live.\n\n"
+    ));
     out.push_str(&format!("{} pages, {} `[Supported]`.\n\n## Sections\n", pages, supported));
     for (name, pages) in sections.values() {
         let file = slug(name);

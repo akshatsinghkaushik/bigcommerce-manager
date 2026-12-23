@@ -9,4 +9,6 @@ mkdir -p "$(dirname "$LOG")"
 [ -x "$BIN" ] || { echo "$(date -u +%FT%TZ) $BIN not found" >>"$LOG"; exit 0; }
 echo "== $(date -u +%FT%TZ) ==" >>"$LOG"
 "$BIN" changelog --out "$REPO/docs" >>"$LOG" 2>&1
+status=$?
 echo >>"$LOG"
+exit $status

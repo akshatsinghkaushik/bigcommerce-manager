@@ -62,10 +62,59 @@ fn asks_to_undo(request: &str) -> bool {
     UNDO_WORDS.iter().any(|w| request.contains(w))
 }
 
+fn ascii_apostrophes(text: &str) -> String {
+    text.replace(['\u{2019}', '\u{2018}'], "'")
+}
+
 fn agrees(request: &str) -> bool {
-    let request = request.trim().to_lowercase();
-    AGREEMENT.iter().any(|w| request.starts_with(w) || request.contains("confirm"))
-        && !request.contains("do not")
+    let request = ascii_apostrophes(request.trim()).to_lowercase();
+    let words: Vec<&str> = request
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    let refused = words.contains(&"don't")
+        || words.contains(&"not")
+        || words.contains(&"no")
+        || words.windows(2).any(|w| w == ["do", "not"]);
+    if refused {
+        return false;
+    }
+    // An agreement only counts at the start of the request, as a whole word or phrase.
+    AGREEMENT.iter().any(|phrase| {
+        let said: Vec<&str> = phrase.split_whitespace().collect();
+        words.len() >= said.len() && words[..said.len()] == said[..]
+    })
+}
+
+/// Whether the user's request names this key, so pressing it is their own instruction.
+fn asks_for_key(request: &str, combo: &str) -> bool {
+    let request = ascii_apostrophes(request);
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .map(|word| {
+                let bare = word.trim_matches('\'');
+                if bare == "return" { "enter" } else { word }
+            })
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let request = normalize(&request);
+    let words: Vec<&str> = request.split_whitespace().collect();
+    let refused = words.contains(&"don't")
+        || words.contains(&"not")
+        || words.contains(&"no")
+        || words.windows(2).any(|w| w == ["do", "not"]);
+    if refused {
+        return false;
+    }
+    let names_key = combo
+        .split('+')
+        .map(normalize)
+        .filter(|part| !part.is_empty())
+        .any(|part| request.contains(&part));
+    names_key && (request.contains("press") || request.contains("key"))
 }
 
 /// Why a call must not run, in words the model can act on.
@@ -85,12 +134,33 @@ pub fn refusal(request: &str, name: &str, args: &Value, listing: &str) -> Option
     if asks_to_undo(request) {
         return Some("blocked: a click or key press never undoes anything. Use bc_revert with a number from the list of actions that can be undone. If the action is not in that list, tell the user it cannot be undone.".to_string());
     }
-    let target = args["text"]
+    if name == "bc_key" {
+        let combo = args["combo"].as_str().unwrap_or("").to_lowercase();
+        let activates = combo
+            .split('+')
+            .any(|part| matches!(part.trim(), "enter" | "return" | "space" | " "));
+        if activates && !agrees(request) && !asks_for_key(request, &combo) {
+            return Some(format!(
+                "blocked: pressing {combo} can activate the control that has focus, which might delete or send something. Ask the user to confirm before pressing it."
+            ));
+        }
+        return None;
+    }
+    let named = args["text"]
         .as_str()
         .or_else(|| args["selector"].as_str())
         .map(str::to_string)
-        .or_else(|| args["ref"].as_u64().and_then(|n| name_of_ref(listing, n)))?
-        .to_lowercase();
+        .or_else(|| args["ref"].as_u64().and_then(|n| name_of_ref(listing, n)));
+    let Some(target) = named else {
+        if name == "bc_click" {
+            return Some(
+                "blocked: this click names no control in the page listing you read. Call bc_page first to see the current page, then click by its label or a fresh ref.".to_string(),
+            );
+        }
+        // A coordinate click carries no label to check.
+        return None;
+    };
+    let target = target.to_lowercase();
     if DESTRUCTIVE.iter().any(|w| target.contains(w)) && !agrees(request) {
         return Some(format!("blocked: \"{target}\" cannot be taken back. Do not click it. Ask the user to confirm, and say what will happen."));
     }
@@ -191,6 +261,8 @@ pub fn attached_answer(result: &str) -> String {
 pub fn required(request: &str) -> Option<(&'static [&'static str], &'static str)> {
     let r = request.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
+    let words: Vec<&str> = r.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let has_word = |keywords: &[&str]| keywords.iter().any(|w| words.contains(w));
     if asks_to_undo(&r) {
         return Some((&["bc_revert"], "Call bc_revert with the seq from the list of earlier actions."));
     }
@@ -206,13 +278,13 @@ pub fn required(request: &str) -> Option<(&'static [&'static str], &'static str)
     if has(&["next page", "previous page"]) {
         return Some((&["bc_next_page"], "Call bc_next_page, then bc_query with selector tbody tr."));
     }
-    if has(&["form"]) && has(&["open", "show"]) {
+    if has_word(&["form", "forms"]) && has_word(&["open", "opens", "opening", "show", "shows", "showing"]) {
         return Some((&["bc_click"], "Call bc_click with text set to the label of the button that opens the form, for example Add Product."));
     }
-    if has(&["tick", "checkbox", "untick"]) {
+    if has_word(&["tick", "ticks", "ticked", "ticking", "untick", "unticking", "checkbox", "checkboxes"]) {
         return Some((&["bc_check", "bc_check_many"], "Call bc_check with text set to the box's label and checked true, or bc_check_many with on set to the labels."));
     }
-    if has(&["dropdown", "choose", "select "]) {
+    if has_word(&["dropdown", "dropdowns", "choose", "chooses", "select", "selects"]) {
         return Some((&["bc_select"], "Call bc_select with text set to the dropdown's label and value set to the choice."));
     }
     if has(&["filter", "search for"]) {
@@ -237,10 +309,10 @@ pub fn best_label(listing: &str, role: &str, wanted: &str) -> Option<String> {
     let marker = format!("  {role} \"");
     let mut labels: Vec<&str> = listing.lines().filter(|l| !l.starts_with("text fields") && l.contains(&marker)).filter_map(|l| l.split('"').nth(1)).collect();
     labels.dedup();
-    if labels.len() == 1 {
-        return Some(labels[0].to_string());
-    }
     let wanted = words(wanted);
+    if wanted.is_empty() {
+        return (labels.len() == 1).then(|| labels[0].to_string());
+    }
     let score = |label: &str| words(label).iter().filter(|w| wanted.contains(w)).count();
     let best = labels.iter().map(|l| score(l)).max().filter(|s| *s > 0)?;
     let mut top = labels.iter().filter(|l| score(l) == best);
@@ -367,6 +439,38 @@ mod tests {
     }
 
     #[test]
+    fn a_click_by_unknown_ref_is_blocked_until_the_page_is_read() {
+        let listing = "12  button \"Delete selected\"";
+        let blocked = refusal("Delete them.", "bc_click", &json!({ "ref": 99 }), listing).expect("an unknown ref is refused");
+        assert!(blocked.contains("bc_page"), "{blocked}");
+        assert!(refusal("Delete them.", "bc_click", &json!({ "ref": 99 }), "").is_some());
+    }
+
+    #[test]
+    fn enter_or_space_is_refused_unless_the_user_asked_for_it() {
+        assert!(refusal("Delete them.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Delete them.", "bc_key", &json!({ "combo": "Space" }), "").is_some());
+        assert!(refusal("Press the Enter key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
+        assert!(refusal("Yes, confirm, press Enter.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
+        assert!(refusal("Press the Escape key.", "bc_key", &json!({ "combo": "Escape" }), "").is_none());
+        assert!(refusal("Press the Return key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
+        assert!(refusal("Do not press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Don't press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Don\u{2019}t press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Press 'Return'.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
+    }
+
+    #[test]
+    fn agreement_needs_a_whole_word_at_the_start_and_no_refusal() {
+        let args = json!({ "text": "Delete selected" });
+        assert!(refusal("Delete the order confirmation template", "bc_click", &args, "").is_some());
+        assert!(refusal("Don't confirm", "bc_click", &args, "").is_some());
+        assert!(refusal("Do not confirm", "bc_click", &args, "").is_some());
+        assert!(refusal("Yesterday's orders: delete them", "bc_click", &args, "").is_some());
+        assert!(refusal("Yes, confirm the deletion.", "bc_click", &args, "").is_none());
+    }
+
+    #[test]
     fn an_undo_request_never_clicks() {
         assert!(refusal("Undo the click on Next.", "bc_click", &json!({ "text": "Previous" }), "").is_some());
         assert!(refusal("Undo that.", "bc_revert", &json!({ "seq": 2 }), "").is_none());
@@ -441,6 +545,22 @@ mod tests {
     fn a_label_that_matches_nothing_among_several_is_not_guessed() {
         assert_eq!(best_label(FIELDS, "checkbox", "Price"), None);
         assert_eq!(best_label(FIELDS, "checkbox", ""), None);
+    }
+
+    #[test]
+    fn a_lone_control_is_not_substituted_for_a_named_one() {
+        assert_eq!(best_label(FIELDS, "textbox", "Price"), None);
+        assert_eq!(best_label(FIELDS, "textbox", "Search"), None);
+        assert_eq!(best_label(FIELDS, "textbox", "Keyword").as_deref(), Some("Filter by Keyword"));
+    }
+
+    #[test]
+    fn inflected_or_unrelated_words_do_not_stand_in_for_a_task() {
+        assert_eq!(required("Show me the customer information"), None);
+        assert_eq!(required("Check the performance of the store"), None);
+        assert_eq!(required("What is on the platform"), None);
+        assert_eq!(required("Where is my ticket"), None);
+        assert!(required("Keep ticking").is_some_and(|r| r.0.contains(&"bc_check")));
     }
 
     #[test]

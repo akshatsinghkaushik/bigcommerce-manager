@@ -8,7 +8,7 @@ configuration, plus the per-action evidence that says which permission a button
 actually depends on.
 
     python3 scripts/permission-matrix.py                 # every configuration
-    python3 scripts/permission-matrix.py --only orders   # one, for a fix
+    python3 scripts/permission-matrix.py --only orders_view   # one, for a fix
     python3 scripts/permission-matrix.py --list
 
 Needs two signed-in profiles:
@@ -26,7 +26,9 @@ import os
 import select
 import subprocess
 import sys
+import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 HOME = Path.home()
 BIN = Path(__file__).resolve().parent.parent / "target/release/bigcommerce-manager"
@@ -378,6 +380,10 @@ class Session:
         ready, _, _ = select.select([self.p.stdout], [], [], 90)
         if not ready:
             self.dead = True
+            try:
+                self.p.kill()
+            except Exception:
+                pass
             return
         self.p.stdout.readline()
         self.dead = False
@@ -388,24 +394,54 @@ class Session:
         self.p.stdin.write(json.dumps(obj) + "\n")
         self.p.stdin.flush()
 
+    def _fail(self):
+        self.dead = True
+        try:
+            self.p.kill()
+        except Exception:
+            pass
+
     def call(self, name, args=None, timeout=120):
         if self.dead:
             return "ERR session dead"
         self.n += 1
-        self.send(
-            {"jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
-        )
+        rid = self.n
+        try:
+            self.send(
+                {"jsonrpc": "2.0", "id": rid, "method": "tools/call", "params": {"name": name, "arguments": args or {}}}
+            )
+        except Exception as exc:
+            self._fail()
+            return f"ERR write failed: {exc}"
         # A dead server leaves the pipe open and readline blocks for ever, which
-        # is how a long run used to wedge halfway through.
-        ready, _, _ = select.select([self.p.stdout], [], [], timeout)
-        if not ready:
-            return "ERR timeout"
-        line = self.p.stdout.readline()
-        if not line:
-            return "ERR no reply"
-        reply = json.loads(line)
-        text = reply["result"]["content"][0]["text"]
-        return ("ERR " if reply["result"].get("isError") else "") + text
+        # is how a long run used to wedge halfway through. Match response ids so
+        # a delayed reply cannot be read as the answer to the next request.
+        deadline = time.monotonic() + timeout
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self._fail()
+                return "ERR timeout"
+            ready, _, _ = select.select([self.p.stdout], [], [], remaining)
+            if not ready:
+                self._fail()
+                return "ERR timeout"
+            line = self.p.stdout.readline()
+            if not line:
+                self.dead = True
+                return "ERR no reply"
+            try:
+                reply = json.loads(line)
+            except Exception:
+                continue
+            if reply.get("id") != rid:
+                continue
+            if "error" in reply:
+                return "ERR " + str(reply["error"])[:200]
+            result = reply.get("result") or {}
+            content = result.get("content") or []
+            text = content[0].get("text", "") if content else ""
+            return ("ERR " if result.get("isError") else "") + text
 
     def close(self):
         try:
@@ -426,6 +462,46 @@ class Session:
         _t.sleep(1)
 
 
+def apply_failed(applied):
+    """True when applying the permission set did not complete."""
+    if not isinstance(applied, dict):
+        return True
+    return (
+        not applied.get("ok", False)
+        or str(applied.get("apply", "")).startswith("ERR")
+        or str(applied.get("save", "")).startswith("ERR")
+    )
+
+
+def sign_in(session):
+    """Sign the test profile in and verify it; raise RuntimeError on failure."""
+    try:
+        creds = json.loads(CREDENTIALS.read_text())
+    except Exception as exc:
+        raise RuntimeError(f"cannot read test account credentials: {exc}")
+    steps = [
+        ("bc_goto", {"path": "https://login.bigcommerce.com/login"}, 60),
+        ("bc_type", {"text": "Email", "value": creds["email"]}, 60),
+        ("bc_type", {"text": "Password", "value": creds["password"]}, 60),
+        ("bc_click", {"text": "commit"}, 60),
+    ]
+    for tool, args, timeout in steps:
+        r = session.call(tool, args, timeout=timeout)
+        if r.startswith("ERR"):
+            raise RuntimeError(f"sign in failed at {tool}: {r[:120]}")
+        if tool == "bc_click":
+            time.sleep(8)
+    status = session.call("bc_login", {"action": "status"}, timeout=60)
+    if status.startswith("ERR"):
+        raise RuntimeError(f"sign in status failed: {status[:120]}")
+    try:
+        signed = json.loads(status).get("signedIn")
+    except Exception:
+        signed = None
+    if signed is not True:
+        raise RuntimeError(f"test account is not signed in: {status[:160]}")
+
+
 def apply_permissions(session, perms):
     """Set the test account's permission checkboxes to exactly `perms`."""
     # The menu is a popover: it can close between opening it and picking Edit,
@@ -433,18 +509,49 @@ def apply_permissions(session, perms):
     opened = False
     for _ in range(3):
         session.call("bc_goto", {"path": "/manage/settings/users"})
-        page = session.call("bc_page", {"mode": "elements", "max": 40})
-        refs = [line.split()[0] for line in page.split("\n") if 'button "Options"' in line]
-        if not refs:
+        q = session.call("bc_query", {"selector": "table tbody tr", "limit": 200})
+        try:
+            rows = json.loads(q).get("rows", [])
+        except Exception:
+            rows = []
+        row = next(
+            (i for i, r in enumerate(rows) if TEST_EMAIL.lower() in str(r.get("text", "")).lower()),
+            None,
+        )
+        if row is None:
             continue
-        session.call("bc_click", {"ref": int(refs[-1])})
+        buttons = session.call(
+            "bc_query", {"selector": f"table tbody tr:nth-child({row + 1}) button", "limit": 20}
+        )
+        try:
+            btns = json.loads(buttons).get("rows", [])
+        except Exception:
+            btns = []
+        idx = next((i for i, b in enumerate(btns) if "options" in str(b.get("text", "")).lower()), None)
+        if idx is None:
+            continue
+        target = f"table tbody tr:nth-child({row + 1}) button"
+        if len(btns) > 1:
+            target += f":nth-of-type({idx + 1})"
+        if session.call("bc_click", {"selector": target}).startswith("ERR"):
+            continue
         clicked = session.call("bc_click", {"text": "Edit"})
         if not clicked.startswith("ERR"):
             opened = True
             break
     if not opened:
-        return "edit: could not open the user form"
+        return "edit: could not open the test account"
     session.call("bc_wait", {"text": "Permissions", "timeoutMs": 15000})
+    # Verify the edit form belongs to the configured test account before editing.
+    form = session.call("bc_query", {"selector": "input", "limit": 100})
+    try:
+        values = [str(r.get("value") or "").strip().lower() for r in json.loads(form).get("rows", [])]
+    except Exception:
+        values = []
+    if TEST_EMAIL.lower() not in values:
+        text = session.call("bc_page", {"mode": "text", "limit": 2000})
+        if TEST_EMAIL.lower() not in text.lower():
+            return "edit: opened an account other than the test account"
     # Every permission group starts collapsed, and a checkbox inside a collapsed
     # group cannot be clicked. Expanding first is the difference between setting
     # the set and setting the half of it that happened to be visible.
@@ -458,7 +565,9 @@ def apply_permissions(session, perms):
     applied = session.call("bc_check_many", {"on": on, "off": off})
     session.call("bc_scroll", {"direction": "bottom"})
     saved = session.call("bc_click", {"text": "Save"})
-    return {"apply": applied[:200], "save": saved[:60]}
+    ok = (not applied.startswith("ERR") and not saved.startswith("ERR")
+          and bool(applied.strip()) and bool(saved.strip()))
+    return {"ok": ok, "apply": applied[:200], "save": saved[:60]}
 
 
 def actions_of(page_text):
@@ -486,6 +595,11 @@ def probe(profile, routes):
     session = Session(profile)
     if session.dead:
         return {path: {"area": area, "state": "error", "detail": "session dead"} for area, path in routes}
+    try:
+        sign_in(session)
+    except RuntimeError:
+        session.close()
+        raise
     results = {}
     for area, path in routes:
         r = session.call("bc_goto", {"path": path}, timeout=60)
@@ -510,7 +624,9 @@ def probe(profile, routes):
             or "account is inactive" in body
             or "you don't have permission" in body
         )
-        same_url = path.split("?")[0] in landed.split("?")[0]
+        landed_path = urlparse(landed).path.rstrip("/") or "/"
+        want_path = path.split("?")[0].split("#")[0].rstrip("/") or "/"
+        same_url = landed_path == want_path
         if refused:
             state = "refused"
         elif not same_url:
@@ -567,12 +683,21 @@ def reverse(args):
             admin = Session(ADMIN_PROFILE)
         routes = routes_for(perm)
         applied = apply_permissions(admin, [perm])
-        failed = isinstance(applied, str) or str(applied.get("apply", "")).startswith("ERR")
+        failed = apply_failed(applied)
         if failed:
             admin.close()
             admin = Session(ADMIN_PROFILE)
             applied = apply_permissions(admin, [perm])
-        results = probe(USER_PROFILE, routes)
+        if apply_failed(applied):
+            print(f"stopping: permissions were not applied for {perm}: {str(applied)[:160]}", file=sys.stderr, flush=True)
+            admin.close()
+            return 1
+        try:
+            results = probe(USER_PROFILE, routes)
+        except RuntimeError as exc:
+            print(f"stopping: sign-in failed after applying {perm}: {exc}", file=sys.stderr, flush=True)
+            admin.close()
+            return 1
         opened = {path: r for path, r in results.items() if r["state"] == "reached" and path not in BASELINE}
         print(f"{perm:<45} opened {len(opened)}: {', '.join(opened) or '-'}", flush=True)
         (out_dir / f"{slug(perm)}.json").write_text(
@@ -593,7 +718,18 @@ def row_probe(config, route):
     admin = Session(ADMIN_PROFILE)
     applied = apply_permissions(admin, CONFIGS[config])
     print("applied:", str(applied)[:120], flush=True)
+    if apply_failed(applied):
+        print(f"stopping: permissions were not applied for {config}", file=sys.stderr, flush=True)
+        admin.close()
+        return 1
     session = Session(USER_PROFILE)
+    try:
+        sign_in(session)
+    except RuntimeError as exc:
+        print(f"stopping: sign-in failed after applying {config}: {exc}", file=sys.stderr, flush=True)
+        session.close()
+        admin.close()
+        return 1
     session.call("bc_goto", {"path": route}, timeout=60)
     counts = {}
     for label, selector in [
@@ -634,7 +770,7 @@ def main():
         applied = apply_permissions(admin, perms)
         admin.close()
         print(str(applied)[:160])
-        return 0
+        return 1 if apply_failed(applied) else 0
     if args.rows:
         return row_probe(args.rows[0], args.rows[1])
     if args.reverse:
@@ -649,12 +785,13 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     if args.login:
         session = Session(USER_PROFILE)
-        creds = json.loads(CREDENTIALS.read_text())
-        session.call("bc_goto", {"path": "https://login.bigcommerce.com/login"})
-        session.call("bc_type", {"text": "Email", "value": creds["email"]})
-        session.call("bc_type", {"text": "Password", "value": creds["password"]})
-        session.call("bc_click", {"text": "commit"})
-        print(session.call("bc_login", {"action": "status"})[:160])
+        try:
+            sign_in(session)
+            print("signed in")
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            session.close()
+            return 1
         session.close()
 
     admin = Session(ADMIN_PROFILE)
@@ -662,14 +799,23 @@ def main():
         perms = CONFIGS[name]
         print(f"\n== {name}: {', '.join(perms) or '(none)'}")
         applied = apply_permissions(admin, perms)
-        failed = isinstance(applied, str) or str(applied.get("apply", "")).startswith("ERR")
+        failed = apply_failed(applied)
         if failed:
             # The admin session died mid-run: start a new one and retry once.
             admin.close()
             admin = Session(ADMIN_PROFILE)
             applied = apply_permissions(admin, perms)
         print("   applied:", applied, flush=True)
-        results = probe(USER_PROFILE, ROUTES)
+        if apply_failed(applied):
+            print(f"   stopping: permissions were not applied for {name}: {str(applied)[:160]}", file=sys.stderr, flush=True)
+            admin.close()
+            return 1
+        try:
+            results = probe(USER_PROFILE, ROUTES)
+        except RuntimeError as exc:
+            print(f"   stopping: sign-in failed after applying {name}: {exc}", file=sys.stderr, flush=True)
+            admin.close()
+            return 1
         reached = sum(1 for r in results.values() if r["state"] == "reached")
         print(f"   reached {reached} of {len(ROUTES)}")
         (OUT / f"{name}.json").write_text(

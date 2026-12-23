@@ -93,8 +93,18 @@ fn every_tool_answers() {
     let turned = soft(&mut m, "bc_next_page", json!({ "direction": "next" })).unwrap_or_default();
     assert!(turned.contains("turned"), "next_page should report turned either way: {turned}");
 
-    // File attachment without submitting an import.
-    let file = std::env::temp_dir().join("bc-features.csv");
+    // File attachment without submitting an import, in its own temporary
+    // directory so runs never share or overwrite a fixture.
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let dir = TempDir(std::env::temp_dir().join(format!("bcm-features-{}-{unique}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).expect("create fixture dir");
+    let file = dir.0.join("bc-features.csv");
     std::fs::write(&file, "sku,name\n").expect("write fixture");
     ok(&mut m, "bc_goto", json!({ "path": "/manage/products/import?step=1" }));
     soft(&mut m, "bc_upload", json!({ "selector": "input[type=file]", "path": file.to_string_lossy() }));

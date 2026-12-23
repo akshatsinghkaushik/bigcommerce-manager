@@ -38,6 +38,7 @@ wait_for() {
     i=$((i + 1))
   done
   echo "warning: $label never showed $needle" >&2
+  return 1
 }
 
 BC_SESSION_LABEL=sample-browse-products "$BIN" goto /manage/products >/dev/null 2>&1
