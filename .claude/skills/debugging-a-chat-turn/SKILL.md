@@ -57,13 +57,19 @@ test to match the model.
 ## The model
 
 The default is Qwen2.5 7B Instruct Q4_K_M (`models/model.gguf`), and the catalog
-in `models.rs` and the table in `docs/app.md` list every model on offer,
+in `models.rs` and the table in `docs/app.md` list the llama.cpp models,
 including the 3B and 4B entries. Every one of them must pass the same 15-run
 gate in `validating-operations.md`, so if a turn repeats a failing call or
 reports a filter it never applied, fix the prompt or the guard rather than
 treating it as a floor to raise. The original 3B Qwen was removed for that
 habit; check the model panel says the model you meant to test (the setup row
 judges the file by size) before blaming the prompt.
+
+Ollama models are discovered separately from the catalog and are not part of
+the `all` argument: identify the Ollama model in the app and run the gate with
+its explicit `ollama-local:<name>` or `ollama-cloud:<name>` id. The live
+`agent_loop` tests always call `ChatTarget::llama()` (the local llama.cpp
+server on port 8081), whatever model the app panel has selected.
 
 ## What "fixed" looks like
 

@@ -31,17 +31,21 @@ if (triple === 'universal-apple-darwin') {
   process.exit(1);
 }
 
-// An explicit target must use that target's build; only a native build may
+// The Tauri CLI exports TAURI_ENV_TARGET_TRIPLE for native builds too, so a
+// triple equal to the host may still have been built into target/release.
+const hostTriple = process.platform === 'darwin'
+  ? (process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin')
+  : process.platform === 'win32'
+    ? 'x86_64-pc-windows-msvc'
+    : 'x86_64-unknown-linux-gnu';
+const name = process.platform === 'win32' ? 'bigcommerce-manager.exe' : 'bigcommerce-manager';
+
+// An explicit cross-target must use that target's build; a native build may
 // fall back to the host's own target directory.
-const candidates = triple
-  ? [
-      join(root, 'target', triple, 'release', 'bigcommerce-manager'),
-      join(root, 'target', triple, 'release', 'bigcommerce-manager.exe'),
-    ]
-  : [
-      join(root, 'target', 'release', 'bigcommerce-manager'),
-      join(root, 'target', 'release', 'bigcommerce-manager.exe'),
-    ];
+const candidates = [
+  ...(triple ? [join(root, 'target', triple, 'release', name)] : []),
+  ...(!triple || triple === hostTriple ? [join(root, 'target', 'release', name)] : []),
+];
 
 const source = candidates.find((path) => existsSync(path));
 if (!source) {

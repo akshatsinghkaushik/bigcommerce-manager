@@ -1001,8 +1001,11 @@ function renderOps() {
     card.append(el('div', 'op-meta', meta));
     if (op.message) card.append(el('p', 'op-message', op.message));
     if (op.lines.length) {
+      const id = op.id;
       const toggle = button(`Log (${op.lines.length})`, 'log-toggle', () => {
-        entry.expanded = !entry.expanded;
+        const current = state.ops.get(id);
+        if (!current) return;
+        current.expanded = !current.expanded;
         renderOps();
       });
       toggle.setAttribute('aria-expanded', String(entry.expanded));
@@ -1289,9 +1292,16 @@ function renderModelPanel(status) {
         load.disabled = true;
         try {
           await invoke('model_start');
+          lastModelPanel = '';
           await refreshModel();
         } catch (error) {
           report(error, 'Loading the model');
+        } finally {
+          // A failed start leaves the status unchanged; redraw so the button
+          // comes back instead of staying disabled.
+          load.disabled = false;
+          lastModelPanel = '';
+          await refreshModel().catch(() => {});
         }
       });
       actions.append(load);

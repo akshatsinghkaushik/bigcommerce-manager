@@ -159,44 +159,59 @@ async fn model_status_now(app: &App) -> Value {
 }
 
 #[tauri::command(async)]
-fn boot(state: State<'_, App>) -> Value {
-    mcp::refresh_copy();
-    let binary = mcp::manager_binary();
-    let manager = mcp::Manager::new(binary);
-    let signed_in = configured_store().is_some() && check_sign_in(&manager);
-    let tools = manager.with(|m| m.tools()).ok().and_then(|r| r.ok()).unwrap_or_default();
-    *state.manager.client.lock().unwrap() = manager.client.lock().unwrap().take();
-    json!({
-        "store": configured_store(),
-        "binary": state.manager.binary.display().to_string(),
-        "signedIn": signed_in,
-        "tools": tools.len(),
-        "model": model_status(&state),
-        "live": live::state(),
-        "version": env!("CARGO_PKG_VERSION"),
+async fn boot(app: AppHandle) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        mcp::refresh_copy();
+        let binary = mcp::manager_binary();
+        let manager = mcp::Manager::new(binary);
+        let signed_in = configured_store().is_some() && check_sign_in(&manager);
+        let tools = manager.with(|m| m.tools()).ok().and_then(|r| r.ok()).unwrap_or_default();
+        *state.manager.client.lock().unwrap() = manager.client.lock().unwrap().take();
+        json!({
+            "store": configured_store(),
+            "binary": state.manager.binary.display().to_string(),
+            "signedIn": signed_in,
+            "tools": tools.len(),
+            "model": model_status(&state),
+            "live": live::state(),
+            "version": env!("CARGO_PKG_VERSION"),
+        })
     })
+    .await
+    .unwrap_or_else(|e| json!({ "error": e.to_string() }))
 }
 
 #[tauri::command(async)]
-fn mcp_tools(state: State<'_, App>) -> Result<Value, String> {
-    let tools = state.manager.with(|m| m.tools())??;
-    Ok(json!(tools
-        .iter()
-        .map(|t| json!({
-            "name": t.get("name"),
-            "title": t.get("title"),
-            "description": t.get("description"),
-        }))
-        .collect::<Vec<_>>()))
+async fn mcp_tools(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let tools = state.manager.with(|m| m.tools())??;
+        Ok(json!(tools
+            .iter()
+            .map(|t| json!({
+                "name": t.get("name"),
+                "title": t.get("title"),
+                "description": t.get("description"),
+            }))
+            .collect::<Vec<_>>()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]
-fn mcp_call(name: String, args: Option<Value>, state: State<'_, App>) -> Value {
-    match state.manager.with(|m| m.call(&name, args.unwrap_or(json!({})))) {
-        Ok(Ok(text)) => json!({ "ok": true, "text": text }),
-        Ok(Err(text)) => json!({ "ok": false, "text": text }),
-        Err(e) => json!({ "ok": false, "text": e }),
-    }
+async fn mcp_call(name: String, args: Option<Value>, app: AppHandle) -> Value {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        match state.manager.with(|m| m.call(&name, args.unwrap_or(json!({})))) {
+            Ok(Ok(text)) => json!({ "ok": true, "text": text }),
+            Ok(Err(text)) => json!({ "ok": false, "text": text }),
+            Err(e) => json!({ "ok": false, "text": e }),
+        }
+    })
+    .await
+    .unwrap_or_else(|e| json!({ "ok": false, "text": e.to_string() }))
 }
 
 fn with_chats<R>(state: &App, change: impl FnOnce(&mut chats::Chats) -> R) -> Result<R, String> {
@@ -206,13 +221,54 @@ fn with_chats<R>(state: &App, change: impl FnOnce(&mut chats::Chats) -> R) -> Re
     Ok(result)
 }
 
-/// The run the manager is recording into and the number of its last action.
-fn recorded(state: &App) -> (String, u64) {
+/// The run the manager is recording into and every action line it has.
+fn recorded_lines(state: &App) -> (String, Vec<Value>) {
     let log = state.manager.with(|m| m.call("bc_session", json!({ "action": "log" })));
     let log: Value = log.ok().and_then(Result::ok).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     let run = log["dir"].as_str().unwrap_or("").to_string();
-    let last = log["lines"].as_array().and_then(|l| l.last()).and_then(|l| l["seq"].as_u64()).unwrap_or(0);
-    (run, last)
+    let lines = log["lines"].as_array().cloned().unwrap_or_default();
+    (run, lines)
+}
+
+fn seqs_of(lines: &[Value]) -> Vec<u64> {
+    lines.iter().filter_map(|l| l["seq"].as_u64()).collect()
+}
+
+/// The action lines that appeared since `before`.
+fn new_actions(before: &[Value], after: &[Value]) -> Vec<Value> {
+    let seen = seqs_of(before);
+    after
+        .iter()
+        .filter(|l| l["seq"].as_u64().is_some_and(|s| !seen.contains(&s)))
+        .cloned()
+        .collect()
+}
+
+/// Match the turn's model-visible steps to the action lines the manager wrote,
+/// so a concurrent reservation from another process cannot land in the range.
+fn steps_to_seqs(steps: &[agent::Step], lines: &[Value]) -> Vec<u64> {
+    let mut used: Vec<u64> = Vec::new();
+    let mut seqs: Vec<u64> = Vec::new();
+    for step in steps {
+        let want = step.tool.trim_start_matches("bc_");
+        let pick = lines
+            .iter()
+            .find(|l| {
+                let seq = l["seq"].as_u64().unwrap_or(0);
+                !used.contains(&seq) && l["tool"].as_str() == Some(want) && l["args"] == step.args
+            })
+            .or_else(|| {
+                lines.iter().find(|l| {
+                    let seq = l["seq"].as_u64().unwrap_or(0);
+                    !used.contains(&seq) && l["tool"].as_str() == Some(want)
+                })
+            });
+        if let Some(seq) = pick.and_then(|l| l["seq"].as_u64()) {
+            used.push(seq);
+            seqs.push(seq);
+        }
+    }
+    seqs
 }
 
 #[tauri::command]
@@ -225,7 +281,7 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
         chats.say(id, "user", &text);
         (id, chats.active().history.clone())
     })?;
-    let (run_before, last_before) = recorded(&state);
+    let (run_before, lines_before) = recorded_lines(&state);
     let mine: Vec<u64> = with_chats(&state, |chats| {
         chats
             .get_mut(chat)
@@ -235,8 +291,10 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
     let target = models::ChatTarget::active(&state.models);
     let result = agent::run_turn(&state.manager, &target, &mut history, &text, &state.turn, &state.stop, Some(&mine)).await;
 
-    let (run, last) = recorded(&state);
-    let first = if run == run_before { last_before + 1 } else { 1 };
+    let (run, lines_after) = recorded_lines(&state);
+    let fresh = if run == run_before { new_actions(&lines_before, &lines_after) } else { lines_after };
+    let steps_for_seqs: &[agent::Step] = result.as_ref().map(|(_, steps)| steps.as_slice()).unwrap_or(&[]);
+    let seqs = if steps_for_seqs.is_empty() { seqs_of(&fresh) } else { steps_to_seqs(steps_for_seqs, &fresh) };
     let reply = match &result {
         Ok((reply, _)) => reply.clone(),
         Err(error) => format!("That failed: {error}"),
@@ -246,7 +304,7 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
         if let Some(chat) = chats.get_mut(chat) {
             chat.history = history;
             if !run.is_empty() {
-                chat.actions.extend((first..=last).map(|seq| chats::ActionRef { run: run.clone(), seq }));
+                chat.actions.extend(seqs.into_iter().map(|seq| chats::ActionRef { run: run.clone(), seq }));
             }
         }
     })?;
@@ -281,60 +339,82 @@ fn chat_select(id: u64, state: State<'_, App>) -> Result<Value, String> {
 
 /// The current chat's actions, and the run that can still be reverted.
 #[tauri::command(async)]
-fn chat_actions(state: State<'_, App>) -> Result<Value, String> {
-    let actions = with_chats(&state, |chats| chats.active().actions.clone())?;
-    let lines = chats::lines_of(&actions, |run| live::lines(std::path::Path::new(run)));
-    let (run, _) = recorded(&state);
-    Ok(json!({ "lines": lines, "run": run }))
-}
-
-/// Revert one action of the current chat, and count the revert as that chat's.
-#[tauri::command(async)]
-fn chat_revert(seq: u64, state: State<'_, App>) -> Result<Value, String> {
-    let (run_before, last_before) = recorded(&state);
-    let answer = state.manager.with(|m| m.call("bc_revert", json!({ "seq": seq })))?;
-    let (run, last) = recorded(&state);
-    if run == run_before {
-        with_chats(&state, |chats| {
-            let id = chats.active_id();
-            if let Some(chat) = chats.get_mut(id) {
-                chat.actions.extend((last_before + 1..=last).map(|seq| chats::ActionRef { run: run.clone(), seq }));
-            }
-        })?;
-    }
-    Ok(match answer {
-        Ok(text) => json!({ "ok": true, "text": text }),
-        Err(text) => json!({ "ok": false, "text": text }),
+async fn chat_actions(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let actions = with_chats(&state, |chats| chats.active().actions.clone())?;
+        let lines = chats::lines_of(&actions, |run| live::lines(std::path::Path::new(run)));
+        let (run, _) = recorded_lines(&state);
+        Ok(json!({ "lines": lines, "run": run }))
     })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Revert one action of the chat that asked for it, and count the revert as
+/// that chat's even if the selection changes while the revert runs.
+#[tauri::command(async)]
+async fn chat_revert(seq: u64, app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let chat = with_chats(&state, |chats| chats.active_id())?;
+        let (run_before, lines_before) = recorded_lines(&state);
+        let answer = state.manager.with(|m| m.call("bc_revert", json!({ "seq": seq })))?;
+        let (run, lines_after) = recorded_lines(&state);
+        if run == run_before {
+            let seqs = seqs_of(&new_actions(&lines_before, &lines_after));
+            with_chats(&state, |chats| {
+                if let Some(chat) = chats.get_mut(chat) {
+                    chat.actions.extend(seqs.into_iter().map(|seq| chats::ActionRef { run: run.clone(), seq }));
+                }
+            })?;
+        }
+        Ok(match answer {
+            Ok(text) => json!({ "ok": true, "text": text }),
+            Err(text) => json!({ "ok": false, "text": text }),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]
-fn store_set(store: String, state: State<'_, App>) -> Result<Value, String> {
-    let store = store
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .trim_end_matches('/')
-        .to_string();
-    if store.is_empty() {
-        return Err("Enter the store address first".to_string());
-    }
-    state.manager.with(|m| m.call("bc_config", json!({ "store": format!("https://{store}") })))??;
-    state.manager.restart()?;
-    Ok(json!({ "store": store }))
+async fn store_set(store: String, app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let store = store
+            .trim()
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_string();
+        if store.is_empty() {
+            return Err("Enter the store address first".to_string());
+        }
+        state.manager.with(|m| m.call("bc_config", json!({ "store": format!("https://{store}") })))??;
+        state.manager.restart()?;
+        Ok(json!({ "store": store }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// `open` brings up a window for a person to sign in; `done` checks the result.
 #[tauri::command(async)]
-fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
-    let signed_in = action == "done";
-    let result = state.manager.with(|m| m.call("bc_login", json!({ "action": action })));
-    let message = match &result {
-        Ok(Ok(text)) | Ok(Err(text)) => text.clone(),
-        Err(e) => e.clone(),
-    };
-    let signed = signed_in && says_signed_in(&message);
-    Ok(json!({ "signedIn": signed, "message": message }))
+async fn login(action: String, app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<App>();
+        let signed_in = action == "done";
+        let result = state.manager.with(|m| m.call("bc_login", json!({ "action": action })));
+        let message = match &result {
+            Ok(Ok(text)) | Ok(Err(text)) => text.clone(),
+            Err(e) => e.clone(),
+        };
+        let signed = signed_in && says_signed_in(&message);
+        Ok(json!({ "signedIn": signed, "message": message }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command(async)]

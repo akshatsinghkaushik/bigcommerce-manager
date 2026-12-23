@@ -84,16 +84,20 @@ fn agrees(request: &str) -> bool {
 
 /// Whether the user's request names this key, so pressing it is their own instruction.
 fn asks_for_key(request: &str, combo: &str) -> bool {
-    let request = request.to_lowercase();
+    let normalize = |text: &str| {
+        text.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .map(|word| if word == "return" { "enter" } else { word })
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let request = normalize(request);
     let names_key = combo
         .split('+')
-        .map(str::trim)
+        .map(normalize)
         .filter(|part| !part.is_empty())
-        .map(|part| match part {
-            "return" => "enter",
-            other => other,
-        })
-        .any(|part| request.contains(part));
+        .any(|part| request.contains(&part));
     names_key && (request.contains("press") || request.contains("key"))
 }
 

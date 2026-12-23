@@ -244,7 +244,10 @@ const __bc = (() => {
     };
   }
 
-  let markerSeq = 0;
+  // The counter lives on the window, so markers stay unique across probe calls
+  // even though a new copy of this library is injected each time. Old markers
+  // are never cleared or reused: an undo recipe may still point at one.
+  let markerSeq = Number(window.__bcMarkerSeq) || 0;
 
   function allRoots() {
     const out = [];
@@ -254,18 +257,29 @@ const __bc = (() => {
     return out;
   }
 
-  // A marker that no other element in any root currently carries. Markers from
-  // an earlier probe call may still be in the page, so scan for a fresh one.
+  function markerOwner(m) {
+    for (const root of allRoots()) {
+      try {
+        const found = root.querySelectorAll('[data-bc-ref="' + m + '"]');
+        if (found.length === 1) return found[0];
+        if (found.length > 1) return null;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  // Reuse the element's own marker when it still identifies only this element;
+  // otherwise allocate a marker no other element carries. Markers from earlier
+  // probe calls stay on the page because undo recipes may refer to them.
   function markerFor(el) {
+    const existing = el.getAttribute('data-bc-ref');
+    if (existing && markerOwner(existing) === el) return existing;
     let n = markerSeq;
     for (;;) {
       n++;
-      let taken = false;
-      for (const root of allRoots()) {
-        try { if (root.querySelector('[data-bc-ref="r' + n + '"]')) { taken = true; break; } } catch (e) {}
-      }
-      if (!taken) {
+      if (!markerOwner('r' + n)) {
         markerSeq = n;
+        window.__bcMarkerSeq = n;
         const m = 'r' + n;
         try { el.setAttribute('data-bc-ref', m); } catch (e) {}
         return m;
@@ -298,13 +312,6 @@ const __bc = (() => {
     opts = opts || {};
     const max = Math.min(Number(opts.max) || 300, MAX_EL);
     const ds = docs();
-    // Clear markers from earlier scans so a hidden dialog's old r1 cannot be
-    // mistaken for a new r1 on another element.
-    for (const d of ds) {
-      for (const root of roots(d.doc)) {
-        try { Array.from(root.querySelectorAll('[data-bc-ref]')).forEach((el) => el.removeAttribute('data-bc-ref')); } catch (e) {}
-      }
-    }
     // Deepest frame first: the page body is what an agent reads, and the shell's
     // side navigation would otherwise eat every ref before the content.
     const groups = ds.map((d, fi) => ({ d, fi, els: [], heads: [] })).reverse();
@@ -344,9 +351,7 @@ const __bc = (() => {
         if (!item.p) {
           // A shadow element has no child-index path from the document, so it
           // carries a marker attribute and is found by it next time.
-          const marker = 'r' + (++markerSeq);
-          el.setAttribute('data-bc-ref', marker);
-          item.m = marker;
+          item.m = markerFor(el);
         }
         const href = el.getAttribute('href');
         if (href && el.tagName === 'A') item.href = href;

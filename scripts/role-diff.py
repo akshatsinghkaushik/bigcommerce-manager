@@ -28,7 +28,11 @@ def reachable(page):
         return False
     url = urlparse(page.get("url") or "").path.rstrip("/") or "/"
     want = urlparse(page.get("path", "")).path.rstrip("/") or "/"
-    return url == want
+    aliases = {
+        ("/manage/products/shared-product-options", "/manage/products/shared-product-options/variant"),
+        ("/manage/microapps/store-profile-ui", "/manage/settings/store-profile"),
+    }
+    return url == want or (want, url) in aliases
 
 
 def by_path(doc):

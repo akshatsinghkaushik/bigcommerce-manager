@@ -20,9 +20,6 @@ const PORT = '4183';
 const BASE = `http://127.0.0.1:${PORT}/?mock=1`;
 const W = 1280;
 const H = 840;
-// One frame directory per recorder process, so concurrent runs never delete
-// each other's screenshots.
-const FRAMES_ROOT = mkdtempSync(join(tmpdir(), 'app-gif-frames-'));
 const CHANGELOG_OUT = '../docs/media/changelog';
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -221,6 +218,9 @@ async function main() {
       process.exit(2);
     }
   }
+  // One frame directory per recorder process, created only once the scenes
+  // are valid and removed by the cleanup below.
+  const FRAMES_ROOT = mkdtempSync(join(tmpdir(), 'app-gif-frames-'));
   const server = spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'preview', '--host', '127.0.0.1', '--port', PORT, '--strictPort'], { stdio: 'ignore' });
   let browser;
   try {

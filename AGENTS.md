@@ -69,8 +69,8 @@ part of the change. Do them before you report the work as done.
 
 ## Build and test
 
-The code needs Rust 1.88 or newer. It uses let chains, which older compilers
-reject.
+The code needs Rust 1.92 or newer: the manager uses let chains and the locked
+Tauri dependencies in `app/src-tauri/Cargo.lock` require 1.92.
 
 ```bash
 cargo build --release            # manager; re-run after editing knowledge/
@@ -79,7 +79,7 @@ node --test tests/probe.test.mjs # in-page classifiers, no browser
 (cd app && npm install)
 (cd app/src-tauri && cargo test)    # the app's logic, no browser
 (cd app && npx vite build && node --test tests/ui.test.mjs)
-npm run tauri build -- --bundles app
+(cd app && npm run tauri build -- --bundles app)
 ```
 
 `node scripts/stage-manager.mjs` (run from `app`) must run before the app

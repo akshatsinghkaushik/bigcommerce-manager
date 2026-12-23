@@ -227,6 +227,22 @@ fn inspect(ops: &mut AdminOps, label: &str, path: &str, landing: Option<&str>) -
 }
 
 /// Read a page that is already on screen.
+/// Known canonical addresses: a route can land on a child or settings path
+/// and still be that same page. Unrelated redirects (a denied route landing
+/// on the dashboard) are not aliases.
+fn canonical_landing(requested: &str, landed: &str) -> bool {
+    const ALIASES: &[(&str, &str)] = &[
+        ("/manage/products/shared-product-options", "/manage/products/shared-product-options/variant"),
+        ("/manage/microapps/store-profile-ui", "/manage/settings/store-profile"),
+    ];
+    let want = requested.trim_end_matches('/');
+    let got = landed.trim_end_matches('/');
+    want == got
+        || ALIASES
+            .iter()
+            .any(|(from, to)| *from == want && *to == got)
+}
+
 fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
     let path = paths::clean(path);
     let mut entry = json!({
@@ -271,7 +287,7 @@ fn describe(ops: &mut AdminOps, label: &str, path: &str) -> (Status, Value) {
         .and_then(|r| r.find('/').map(|i| &r[i..]))
         .unwrap_or(landed_path);
     let requested_path = path.split(['?', '#']).next().unwrap_or(&path);
-    if landed_path.trim_end_matches('/') != requested_path.trim_end_matches('/') {
+    if !canonical_landing(requested_path, landed_path) {
         entry["notes"] = json!([format!("landed on {url} instead of {path}")]);
         return (Status::Todo, entry);
     }

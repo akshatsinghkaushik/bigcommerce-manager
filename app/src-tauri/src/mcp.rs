@@ -14,8 +14,9 @@ use serde_json::{json, Value};
 
 /// How long a call may wait for the manager before it is treated as stalled.
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
-/// A restart waits only briefly for the old manager to shut down gracefully.
-const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+/// A restart waits for the old manager to stop its session, which finishes
+/// the video and writes report.md and report.html before exiting.
+const STOP_TIMEOUT: Duration = Duration::from_secs(120);
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Mcp {
@@ -195,8 +196,11 @@ impl Mcp {
     /// content, not transport failures, so they come back as an Err string the
     /// agent can read.
     pub fn call(&mut self, name: &str, args: Value) -> Result<String, String> {
+        // bc_wait can wait up to a minute for the page, then needs time to
+        // return and audit the result.
+        let timeout = if name == "bc_wait" { Duration::from_secs(90) } else { RPC_TIMEOUT };
         let result = self
-            .rpc("tools/call", json!({ "name": name, "arguments": args }))
+            .rpc_bounded("tools/call", json!({ "name": name, "arguments": args }), timeout)
             .map_err(|e| e.to_string())?;
         let text = result
             .get("content")

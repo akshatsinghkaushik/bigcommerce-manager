@@ -10,7 +10,7 @@ port=5183
 
 # Reject a port already serving another process before starting the preview;
 # --strictPort would exit while the readiness check below hit the old listener.
-if ! python3 - "$port" <<'PY'
+if python3 - "$port" <<'PY'
 import socket, sys
 port = int(sys.argv[1])
 s = socket.socket()

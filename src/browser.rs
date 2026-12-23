@@ -774,7 +774,7 @@ pub fn stop_profile_browsers(profile: &Path) -> usize {
     // path is escaped and anchored at an argument boundary, so /profile does
     // not also match /profile-staging.
     let escaped = escape_regex(&profile.display().to_string());
-    let pattern = format!("user-data-dir={escaped}( |$)");
+    let pattern = format!("user-data-dir=\"?{escaped}\"?( |$)");
     let out = Command::new("pkill").arg("-f").arg(&pattern).output();
     let killed = out.map(|o| o.status.success()).unwrap_or(false) as usize;
     let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
@@ -970,7 +970,7 @@ fn escape_regex(s: &str) -> String {
 fn stop_profile_browsers_windows(profile: &Path) -> usize {
     let path = profile.display().to_string().replace('\'', "''");
     let script = format!(
-        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*--user-data-dir={path} *' -or $_.CommandLine -like '*--user-data-dir={path}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*--user-data-dir=\"{path}\" *' -or $_.CommandLine -like '*--user-data-dir=\"{path}\"' -or $_.CommandLine -like '*--user-data-dir={path} *' -or $_.CommandLine -like '*--user-data-dir={path}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
     );
     let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
     let killed = out.map(|o| o.status.success()).unwrap_or(false) as usize;

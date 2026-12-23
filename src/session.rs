@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{Value, json};
 
 use crate::config;
-use crate::error::Result;
+use crate::error::{AppError, Result};
 
 pub struct Event {
     pub tool: String,
@@ -85,24 +85,27 @@ impl Session {
     /// Reserve the next action number in the shared audit file, before a
     /// screenshot name or audit line is built from it. Two processes sharing
     /// one run therefore never write the same number.
-    pub fn next_seq(&mut self) -> u64 {
+    pub fn next_seq(&mut self) -> Result<u64> {
         if let Some(n) = self.reserved {
-            return n;
+            return Ok(n);
         }
         let dir = self.dir.clone();
         let lock = RunLock::acquire(&dir);
         let mut n = self.seq.max(max_audit_seq(&dir)).max(max_reserved(&dir)) + 1;
         loop {
             let marker = dir.join(format!(".seq-{n}"));
-            if OpenOptions::new().write(true).create_new(true).open(&marker).is_ok() {
-                break;
+            match OpenOptions::new().write(true).create_new(true).open(&marker) {
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+                Err(e) => {
+                    return Err(AppError::new("session_io", format!("could not reserve an action number in {}: {e}", dir.display())));
+                }
             }
-            n += 1;
         }
         drop(lock);
         self.seq = n;
         self.reserved = Some(n);
-        n
+        Ok(n)
     }
 
     pub fn info(&self) -> Value {

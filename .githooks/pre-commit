@@ -29,7 +29,9 @@ if ! sh scripts/sync-agents.sh --check >/dev/null; then
       printf '%s\n' "$path"
     fi
   done > "$list"
-  xargs git add -A -- < "$list"
+  while IFS= read -r path; do
+    git add -A -- "$path"
+  done < "$list"
   sh scripts/sync-agents.sh --check || {
     echo "pre-commit: generated agent files are stale" >&2
     exit 1

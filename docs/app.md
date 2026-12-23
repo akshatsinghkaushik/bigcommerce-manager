@@ -134,7 +134,7 @@ better tested than another.
 | Every operation, every llama.cpp model | `scripts/eval-models.sh -n 15 all` | the model files. No store |
 | Every operation, one Ollama model | `scripts/eval-models.sh -n 15 ollama-local:<name>` | Ollama running with that model |
 | Every operation, Ollama Cloud | `OLLAMA_API_KEY=... scripts/eval-models.sh -n 15 ollama-cloud:<name>` | an API key. No store |
-| Turns on a real store | `cd app/src-tauri && BC_E2E=1 cargo test --release --test agent_loop` | a signed-in store and a running server |
+| Turns on a real store | `cd app/src-tauri && BC_E2E=1 cargo test --release --test agent_loop -- --test-threads=1` | a signed-in store and a running server |
 
 What the app does so a small model cannot get it wrong:
 

@@ -48,7 +48,6 @@ fn tail_lines(path: &Path, want: usize) -> Vec<Value> {
             .is_ok()
             && previous[0] == b'\n';
         if !at_boundary {
-            start += 1;
             partial = true;
         }
     }
@@ -339,17 +338,18 @@ fn parse_range(spec: &str, total: u64) -> ByteRange {
         return ByteRange::Span(total.saturating_sub(n), total - 1);
     }
     let Ok(start) = start_raw.parse::<u64>() else { return ByteRange::Full };
-    if start >= total {
-        return ByteRange::Unsatisfiable;
-    }
-    let end = if end_raw.is_empty() {
-        total.saturating_sub(1)
+    let parsed_end = if end_raw.is_empty() {
+        None
     } else {
         match end_raw.parse::<u64>() {
-            Ok(end) => end.min(total.saturating_sub(1)),
+            Ok(end) => Some(end),
             Err(_) => return ByteRange::Full,
         }
     };
+    if start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+    let end = parsed_end.map(|end| end.min(total.saturating_sub(1))).unwrap_or(total.saturating_sub(1));
     if start > end {
         return ByteRange::Unsatisfiable;
     }

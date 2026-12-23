@@ -58,6 +58,7 @@ pub struct AdminOps {
     // Frame URLs of the page the refs were scanned from; a ref is only valid
     // while the page still has them.
     refs_sig: Option<String>,
+    recording: bool,
     last: Last,
 }
 
@@ -72,6 +73,7 @@ impl AdminOps {
             session: None,
             refs: Vec::new(),
             refs_sig: None,
+            recording: false,
             last: Last::default(),
         })
     }
@@ -123,8 +125,9 @@ impl AdminOps {
             self.browser = Some(browser);
         }
         // Every path that opens or replaces a browser starts (or restarts) the
-        // recording for the current run, including a reconnect after a crash.
-        if fresh_session || opened {
+        // recording for the current run, including a reconnect after a crash
+        // and a login status check that created the session before any action.
+        if opened || !self.recording {
             self.start_recording()?;
         }
         // A fresh browser (or a new session) opens on about:blank: resume the
@@ -140,12 +143,14 @@ impl AdminOps {
 
     fn start_recording(&mut self) -> Result<()> {
         if self.cfg.no_record {
+            self.recording = true;
             return Ok(());
         }
         let Some(session) = self.session.as_ref() else { return Ok(()) };
         let dir = session.dir.join("frames");
         if self.browser.is_some() {
             self.browser()?.start_screencast(&dir)?;
+            self.recording = true;
         }
         Ok(())
     }
@@ -184,14 +189,16 @@ impl AdminOps {
             .join(" / ")
     }
 
-    fn shot(&mut self, label: &str) -> Option<String> {
-        let name = {
-            let session = self.session.as_mut()?;
-            format!("{:03}-{}.png", session.next_seq(), session::slugify(label))
-        };
-        let file = self.session.as_ref()?.dir.join("steps").join(&name);
-        self.browser().ok()?.screenshot(&file).ok()?;
-        Some(format!("steps/{name}"))
+    fn shot(&mut self, label: &str) -> Result<Option<String>> {
+        let Some(session) = self.session.as_mut() else { return Ok(None) };
+        let seq = session.next_seq()?;
+        let name = format!("{:03}-{}.png", seq, session::slugify(label));
+        let file = self.session.as_ref().expect("session just checked").dir.join("steps").join(&name);
+        let Some(browser) = self.browser().ok() else { return Ok(None) };
+        if browser.screenshot(&file).is_err() {
+            return Ok(None);
+        }
+        Ok(Some(format!("steps/{name}")))
     }
 
     fn trace(
@@ -247,7 +254,7 @@ impl AdminOps {
         let mut out = match outcome {
             Ok(v) => v,
             Err(err) => {
-                let shot = if is_mutating(tool) { self.shot(&label) } else { None };
+                let shot = if is_mutating(tool) { self.shot(&label)? } else { None };
                 self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls, None, None);
                 return Err(err);
             }
@@ -266,7 +273,7 @@ impl AdminOps {
         if let Some(obj) = undo.as_mut().and_then(Value::as_object_mut) {
             obj.entry("page".to_string()).or_insert_with(|| json!(page_before));
         }
-        let shot = if is_mutating(tool) { self.shot(&label) } else { None };
+        let shot = if is_mutating(tool) { self.shot(&label)? } else { None };
         self.record(tool, args, label, started, true, summary, None, shot, calls, undo, reverts);
         if let Some(obj) = out.as_object_mut() {
             obj.insert("network".into(), json!(out_network));
@@ -862,7 +869,7 @@ impl AdminOps {
         } else {
             target.clone()
         };
-        let loc = json!({ "f": hit.get("f"), "p": if has_p { hit.get("p").cloned().unwrap_or(Value::Null) } else { Value::Null }, "m": if has_m { hit.get("m").cloned().unwrap_or(Value::Null) } else { Value::Null } });
+        let loc = field_loc(&hit);
         {
             let browser = self.browser()?;
             let focused = (has_p || has_m)
@@ -1105,6 +1112,7 @@ impl AdminOps {
                 let reopened = self.return_to(page)?;
                 let before = undo.get("before").and_then(Value::as_str).unwrap_or("").to_string();
                 let live = self.find_field(&target)?;
+                verify_identity(undo, &live)?;
                 verify_after("text", &live, undo)?;
                 let (found, now, restored, loc, editable) = self.type_value(&target, &before, false)?;
                 let recipe = if editable {
@@ -1112,6 +1120,7 @@ impl AdminOps {
                 } else {
                     let mut recipe = undo_text(&found, &now, &restored);
                     recipe["loc"] = loc;
+                    recipe["page"] = json!(self.last.url);
                     recipe
                 };
                 Ok((recipe, reopened_note(reopened, &format!("put the earlier text back in \"{found}\"")), reopened))
@@ -1120,20 +1129,24 @@ impl AdminOps {
                 let reopened = self.return_to(page)?;
                 let before = undo.get("before").and_then(Value::as_bool).unwrap_or(false);
                 let live = self.find_field(&target)?;
+                verify_identity(undo, &live)?;
                 verify_after("checked", &live, undo)?;
                 let (found, now, restored, loc) = self.set_checked(&target, Some(before))?;
                 let mut recipe = undo_checked(&found, now, restored);
                 recipe["loc"] = loc;
+                recipe["page"] = json!(self.last.url);
                 Ok((recipe, reopened_note(reopened, &format!("{} \"{found}\"", if restored { "checked" } else { "unchecked" })), reopened))
             }
             "selected" => {
                 let reopened = self.return_to(page)?;
                 let before = undo.get("before").and_then(Value::as_str).unwrap_or("").to_string();
                 let live = self.find_field(&target)?;
+                verify_identity(undo, &live)?;
                 verify_after("selected", &live, undo)?;
                 let (found, now, restored, loc) = self.set_selected(&target, &before)?;
                 let mut recipe = undo_selected(&found, &now, &restored);
                 recipe["loc"] = loc;
+                recipe["page"] = json!(self.last.url);
                 Ok((recipe, reopened_note(reopened, &format!("put the earlier choice back in \"{found}\"")), reopened))
             }
             "checked_many" => {
@@ -1265,17 +1278,19 @@ impl AdminOps {
         })
     }
 
-    /// Row count plus the start of the page text, to tell whether a pager
-    /// click actually moved to another page.
-    fn row_state(&mut self) -> Result<(usize, String)> {
-        let rows = self.browser_rows()?;
-        let text = self
-            .browser()?
-            .op("text", json!({ "limit": 400 }))
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
+    /// Row count plus the row content and page text, to tell whether a pager
+    /// click actually moved to another page even when the heading is the same.
+    fn row_state(&mut self) -> Result<(usize, Value)> {
+        let queried = self.browser()?.op("query", json!({ "selector": "table tbody tr", "limit": 60 })).ok();
+        let rows_list = queried
+            .as_ref()
+            .and_then(|v| v.get("rows").or(Some(v)))
+            .and_then(Value::as_array)
+            .cloned()
             .unwrap_or_default();
-        Ok((rows, text))
+        let count = rows_list.len();
+        let text = self.browser()?.op("text", json!({ "limit": 4000 })).ok().unwrap_or(Value::Null);
+        Ok((count, json!({ "rows": rows_list, "text": text })))
     }
 
     pub fn key(&mut self, combo: &str) -> Result<Value> {
@@ -1367,7 +1382,7 @@ impl AdminOps {
                     .session
                     .as_mut()
                     .ok_or_else(|| AppError::new("no_session", "no run open"))?;
-                (format!("{:03}-{}.png", session.next_seq(), session::slugify(label)), session.dir.clone())
+                (format!("{:03}-{}.png", session.next_seq()?, session::slugify(label)), session.dir.clone())
             };
             let file = dir.join("steps").join(name);
             ops.browser()?.screenshot(&file)?;
@@ -1551,7 +1566,33 @@ fn field_loc(hit: &Value) -> Value {
         "f": hit.get("f"),
         "p": if has_p { hit.get("p").cloned().unwrap_or(Value::Null) } else { Value::Null },
         "m": if has_m { hit.get("m").cloned().unwrap_or(Value::Null) } else { Value::Null },
+        "name": hit.get("name").cloned().unwrap_or(Value::Null),
+        "role": hit.get("role").cloned().unwrap_or(Value::Null),
     })
+}
+
+/// Refuse to restore through a path that now points at another control (for
+/// example after a re-render moved a different field into the same position).
+fn verify_identity(undo: &Value, live: &Value) -> Result<()> {
+    let Some(loc) = undo.get("loc") else { return Ok(()) };
+    let Some(expected) = loc.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) else { return Ok(()) };
+    let actual = live.get("name").and_then(Value::as_str).unwrap_or("");
+    if actual != expected {
+        return Err(AppError::new(
+            "stale_target",
+            format!("the field at that position is now \"{actual}\" instead of \"{expected}\"; refusing to overwrite it"),
+        ));
+    }
+    if let (Some(want), Some(got)) = (
+        loc.get("role").and_then(Value::as_str),
+        live.get("role").and_then(Value::as_str),
+    ) && !want.is_empty() && want != got {
+        return Err(AppError::new(
+            "stale_target",
+            format!("the control at that position is now a {got} instead of a {want}; refusing to overwrite it"),
+        ));
+    }
+    Ok(())
 }
 
 /// Where an undo recipe's field lives: the recorded locator when there is one,

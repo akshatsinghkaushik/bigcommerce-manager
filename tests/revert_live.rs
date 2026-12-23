@@ -91,7 +91,12 @@ impl Mcp {
         }
         let line = page
             .lines()
-            .find(|line| line.contains("textbox") && line.contains("\"Filter by Keyword\""))
+            .find(|line| {
+                let text = line.trim_start();
+                text.starts_with(|c: char| c.is_ascii_digit())
+                    && text.contains("textbox")
+                    && text.contains("\"Filter by Keyword\"")
+            })
             .ok_or_else(|| "no \"Filter by Keyword\" field on the page".to_string())?;
         let value = line.find("value=").map(|i| &line[i + 6..]).unwrap_or("");
         Ok(value.split(']').next().unwrap_or("").to_string())
