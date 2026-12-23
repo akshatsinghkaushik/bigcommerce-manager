@@ -155,19 +155,21 @@ fn now() -> u64 {
 
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
-/// Take an exclusive advisory lock on the log file, retrying briefly. The
-/// kernel releases it if the process exits, so no lock file can go stale or
-/// be deleted while another process owns it.
-fn lock_log(file: &std::fs::File) -> bool {
+/// Take an exclusive advisory lock on the persistent lock file, retrying
+/// briefly. The kernel releases it if the process exits, so no lock file can
+/// go stale or be deleted while another process owns it.
+fn lock_ops(root: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(root);
+    let file = std::fs::OpenOptions::new().create(true).read(true).write(true).open(root.join("operations.lock")).ok()?;
     let started = std::time::Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return true,
+            Ok(()) => return Some(file),
             Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(_)) => return false,
+            Err(std::fs::TryLockError::Error(_)) => return None,
         }
         if started.elapsed() > std::time::Duration::from_secs(2) {
-            return false;
+            return None;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -178,15 +180,12 @@ fn lock_log(file: &std::fs::File) -> bool {
 /// their lines together and two app windows cannot race a compaction.
 pub fn record(root: &Path, op: &Op) {
     let Ok(line) = serde_json::to_string(op) else { return };
-    let _ = std::fs::create_dir_all(root);
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(mut file) = std::fs::OpenOptions::new().create(true).read(true).append(true).open(log_path(root)) else { return };
-    if !lock_log(&file) {
-        return;
-    }
+    let Some(lock) = lock_ops(root) else { return };
+    let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path(root)) else { return };
     use std::io::Write as _;
     let _ = file.write_all(format!("{line}\n").as_bytes());
-    let _ = file.unlock();
+    drop(lock);
 }
 
 /// The newest state of each recorded operation, oldest first. An operation
@@ -197,6 +196,7 @@ pub fn load(root: &Path) -> Vec<Op> {
 }
 
 fn load_keeping(root: &Path, live: &[u64]) -> Vec<Op> {
+    let Some(_lock) = lock_ops(root) else { return Vec::new() };
     let Ok(raw) = std::fs::read_to_string(log_path(root)) else { return Vec::new() };
     parse_ops(&raw, live)
 }
@@ -226,31 +226,21 @@ fn parse_ops(raw: &str, live: &[u64]) -> Vec<Op> {
 /// Rewrite the log with only the newest state of each kept operation, so the
 /// file does not grow forever with repeated progress records.
 pub fn prune(root: &Path) {
-    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
     let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = std::fs::create_dir_all(root);
-    let Ok(mut file) = std::fs::OpenOptions::new().create(true).read(true).write(true).open(log_path(root)) else { return };
-    if !lock_log(&file) {
-        return;
-    }
-    let mut raw = String::new();
-    if file.read_to_string(&mut raw).is_err() {
-        let _ = file.unlock();
-        return;
-    }
+    let Some(_lock) = lock_ops(root) else { return };
+    let Ok(raw) = std::fs::read_to_string(log_path(root)) else { return };
     let ops = parse_ops(&raw, &[]);
     if ops.is_empty() {
-        let _ = file.unlock();
         return;
     }
     let data: String = ops.iter().filter_map(|op| serde_json::to_string(op).ok()).map(|line| format!("{line}\n")).collect();
-    // Rewrite the same file in place while holding its lock, so a concurrent
-    // append cannot replace or be replaced by an older snapshot.
-    let _ = file.set_len(0);
-    let _ = file.seek(SeekFrom::Start(0));
-    let _ = file.write_all(data.as_bytes());
-    let _ = file.flush();
-    let _ = file.unlock();
+    // Replace atomically while holding the lock, so a crash never truncates
+    // the only copy and a reader never sees a partial file.
+    let tmp = root.join(format!("operations.jsonl.{}.part", std::process::id()));
+    if std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(&tmp, log_path(root));
+    }
+    let _ = std::fs::remove_file(&tmp);
 }
 
 #[cfg(test)]

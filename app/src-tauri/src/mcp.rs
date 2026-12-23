@@ -25,6 +25,7 @@ pub struct Mcp {
     lines: mpsc::Receiver<std::io::Result<String>>,
     next_id: i64,
     broken: bool,
+    pending_stop: bool,
 }
 
 pub fn data_dir() -> std::path::PathBuf {
@@ -104,7 +105,7 @@ impl Mcp {
                 }
             }
         });
-        let mut mcp = Self { child, stdin, lines, next_id: 1, broken: false };
+        let mut mcp = Self { child, stdin, lines, next_id: 1, broken: false, pending_stop: false };
         let initialize = mcp.rpc_bounded(
             "initialize",
             json!({
@@ -181,9 +182,16 @@ impl Mcp {
         }
     }
 
-    /// Whether the process has exited or the connection has failed.
+    /// Whether the process has exited, regardless of a timed-out stop.
+    pub fn exited(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// Whether the process has exited or the connection has failed. While a
+    /// stop is still pending on a live process, it is not dead: killing it
+    /// now could lose the report and video it is finalizing.
     pub fn is_dead(&mut self) -> bool {
-        self.broken || !matches!(self.child.try_wait(), Ok(None))
+        self.exited() || (self.broken && !self.pending_stop)
     }
 
     /// End the process and reap it, so repeated restarts do not leave zombies.
@@ -237,6 +245,12 @@ impl Manager {
 
     pub fn with<R>(&self, f: impl FnOnce(&mut Mcp) -> R) -> Result<R, String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
+        if guard.as_ref().is_some_and(|mcp| mcp.pending_stop) {
+            let exited = guard.as_mut().is_some_and(|mcp| mcp.exited());
+            if !exited {
+                return Err("the manager is still finishing the previous run; wait for it to finish before starting another".to_string());
+            }
+        }
         if guard.as_mut().is_some_and(|mcp| mcp.is_dead()) {
             if let Some(mut dead) = guard.take() {
                 dead.shutdown();
@@ -261,16 +275,25 @@ impl Manager {
     pub fn restart(&self) -> Result<(), String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
         if let Some(mcp) = guard.as_mut() {
-            if mcp.is_dead() {
-                // A dead process needs no graceful stop.
+            if mcp.pending_stop {
+                // A stop is already finishing in the old manager; wait for it
+                // to exit rather than kill it or send another request.
+                if !mcp.exited() {
+                    return Err("the old manager is still finishing its run; wait for it to finish before starting another".to_string());
+                }
+            } else if mcp.exited() {
+                // An exited process needs no graceful stop.
             } else if let Err(error) = mcp.rpc_bounded(
                 "tools/call",
                 json!({ "name": "bc_session", "arguments": { "action": "stop" } }),
                 STOP_TIMEOUT,
             ) {
-                return Err(format!(
-                    "the old manager did not finish its run ({error}); it is still running so the report and video are not lost"
-                ));
+                if !mcp.exited() {
+                    mcp.pending_stop = true;
+                    return Err(format!(
+                        "the old manager did not finish its run ({error}); it is still running so the report and video are not lost"
+                    ));
+                }
             }
         }
         if let Some(mut mcp) = guard.take() {

@@ -442,10 +442,12 @@ pub async fn run_turn(
             }
             // A filter or a page turn changes the rows, so they are read at once:
             // a model that read before acting would answer from the old ones.
+            // Keep the read as its own step after the action that caused it.
+            let mut follow_up = None;
             if ok && (name == "bc_next_page" || (name == "bc_type" && args["submit"] == true)) {
                 if let Ok(rows) = manager.with(|m| m.call("bc_query", json!({ "selector": ROWS })))? {
                     text = format!("{}\nThe list now shows:\n{}", compact(&text), compact(&rows));
-                    steps.push(Step {
+                    follow_up = Some(Step {
                         tool: "bc_query".to_string(),
                         args: json!({ "selector": ROWS }),
                         ok: true,
@@ -460,6 +462,9 @@ pub async fn run_turn(
                 ok,
                 summary: text.chars().take(400).collect(),
             });
+            if let Some(step) = follow_up {
+                steps.push(step);
+            }
             if ok && name == "bc_revert" {
                 reverted += 1;
             }

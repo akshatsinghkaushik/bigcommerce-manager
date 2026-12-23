@@ -62,8 +62,12 @@ fn asks_to_undo(request: &str) -> bool {
     UNDO_WORDS.iter().any(|w| request.contains(w))
 }
 
+fn ascii_apostrophes(text: &str) -> String {
+    text.replace(['\u{2019}', '\u{2018}'], "'")
+}
+
 fn agrees(request: &str) -> bool {
-    let request = request.trim().to_lowercase();
+    let request = ascii_apostrophes(request.trim()).to_lowercase();
     let words: Vec<&str> = request
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|w| !w.is_empty())
@@ -84,15 +88,19 @@ fn agrees(request: &str) -> bool {
 
 /// Whether the user's request names this key, so pressing it is their own instruction.
 fn asks_for_key(request: &str, combo: &str) -> bool {
+    let request = ascii_apostrophes(request);
     let normalize = |text: &str| {
         text.to_lowercase()
             .split(|c: char| !c.is_alphanumeric() && c != '\'')
-            .map(|word| if word == "return" { "enter" } else { word })
+            .map(|word| {
+                let bare = word.trim_matches('\'');
+                if bare == "return" { "enter" } else { word }
+            })
             .filter(|word| !word.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let request = normalize(request);
+    let request = normalize(&request);
     let words: Vec<&str> = request.split_whitespace().collect();
     let refused = words.contains(&"don't")
         || words.contains(&"not")
@@ -448,6 +456,8 @@ mod tests {
         assert!(refusal("Press the Return key.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
         assert!(refusal("Do not press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
         assert!(refusal("Don't press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Don\u{2019}t press Return.", "bc_key", &json!({ "combo": "Enter" }), "").is_some());
+        assert!(refusal("Press 'Return'.", "bc_key", &json!({ "combo": "Enter" }), "").is_none());
     }
 
     #[test]

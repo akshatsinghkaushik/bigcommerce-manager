@@ -266,7 +266,12 @@ impl AdminOps {
             Err(err) => {
                 // Never mask the action's own error with a screenshot failure.
                 let shot = if is_mutating(tool) { self.shot(&label).unwrap_or(None) } else { None };
-                self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls, None, None);
+                if let Err(write) = self.record(tool, args, label, started, false, None, Some(err.to_string()), shot, calls, None, None) {
+                    return Err(AppError::new(
+                        "audit_write_failed",
+                        format!("{}; the audit line could not be written: {}", err.message, write.message),
+                    ));
+                }
                 return Err(err);
             }
         };
@@ -285,7 +290,7 @@ impl AdminOps {
             obj.entry("page".to_string()).or_insert_with(|| json!(page_before));
         }
         let shot = if is_mutating(tool) { self.shot(&label)? } else { None };
-        self.record(tool, args, label, started, true, summary, None, shot, calls, undo, reverts);
+        self.record(tool, args, label, started, true, summary, None, shot, calls, undo, reverts)?;
         if let Some(obj) = out.as_object_mut() {
             obj.insert("network".into(), json!(out_network));
         }
@@ -306,11 +311,11 @@ impl AdminOps {
         network: Vec<Value>,
         undo: Option<Value>,
         reverts: Option<u64>,
-    ) {
+    ) -> Result<()> {
         let section = self.where_am_i();
         let url = self.last.url.clone();
-        let Some(session) = self.session.as_mut() else { return };
-        let _ = session.event(
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        session.event(
             Event {
                 tool: tool.to_string(),
                 args,
@@ -326,7 +331,7 @@ impl AdminOps {
                 reverts,
             },
             shot,
-        );
+        )
     }
 
     /* ---------------------------------------------------------------- read */
@@ -1550,29 +1555,58 @@ impl AdminOps {
         let changed = next != self.cfg.store_url;
         let previous = self.cfg.store_url.clone();
         if changed {
+            let had_browser = self.browser.is_some();
             // Move the open browser first: if the store cannot be opened, the
             // saved address must not change out from under the running one.
-            if self.browser.is_some() {
+            if had_browser {
                 self.cfg.store_url = next.clone();
                 let target = format!("{next}/manage/dashboard");
                 if let Err(error) = self.browser()?.goto(&target) {
-                    self.cfg.store_url = previous;
+                    self.cfg.store_url = previous.clone();
+                    self.reset_store_view();
+                    self.return_to_previous_store(&previous);
                     return Err(error);
                 }
             }
-            config::save_store(url)?;
+            if let Err(error) = config::save_store(url) {
+                self.cfg.store_url = previous.clone();
+                self.reset_store_view();
+                self.return_to_previous_store(&previous);
+                return Err(error);
+            }
             self.cfg.store_url = next;
             // A page remembered for another store must not be resumed, and the
             // open browser must not stay on the old store's page.
             session::clear_last_url();
-            self.last = Last::default();
-            self.refs.clear();
-            self.refs_sig = None;
+            self.reset_store_view();
             if self.browser.is_some() {
                 self.touch();
             }
         }
         Ok(json!({ "storeUrl": self.cfg.store_url }))
+    }
+
+    fn reset_store_view(&mut self) {
+        self.last = Last::default();
+        self.refs.clear();
+        self.refs_sig = None;
+    }
+
+    /// After a failed store switch, put the browser back on the old store.
+    /// If that cannot be confirmed, drop the connection so the next action
+    /// starts a fresh browser instead of acting on the new store's page.
+    fn return_to_previous_store(&mut self, previous: &str) {
+        if previous.is_empty() {
+            self.browser = None;
+            return;
+        }
+        let back = format!("{previous}/manage/dashboard");
+        let moved = self.browser.as_mut().is_some_and(|b| b.goto(&back).is_ok());
+        if !moved {
+            self.browser = None;
+            return;
+        }
+        self.touch();
     }
 }
 
