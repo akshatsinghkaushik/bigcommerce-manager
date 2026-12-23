@@ -18,12 +18,13 @@ if command -v apt-get >/dev/null 2>&1; then
   $SUDO apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl wget git pkg-config libssl-dev \
     libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
-    libsoup-3.0-dev librsvg2-dev patchelf xvfb ffmpeg unzip
+    libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf xvfb ffmpeg unzip
 fi
 
-# Rust 1.88 or newer is needed (edition 2024 and let chains).
-if ! command -v cargo >/dev/null 2>&1 || ! cargo --version | awk '{exit !($2 + 0 >= 1.88)}'; then
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.88.0
+# The locked Tauri dependencies need Rust 1.92 (the README floor of 1.88 is not
+# enough for app/src-tauri).
+if ! command -v cargo >/dev/null 2>&1 || ! cargo --version | awk '{exit !($2 + 0 >= 1.92)}'; then
+  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.92.0
 fi
 rustc --version
 cargo --version
