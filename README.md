@@ -14,7 +14,7 @@ can be reviewed.
 
 ```mermaid
 flowchart LR
-  you([You]) --> app[Desktop app<br/>local model]
+  you([You]) --> app[Desktop app<br/>llama.cpp or Ollama]
   you --> agent[Your MCP agent]
   app --> server[bigcommerce-manager]
   agent --> server
@@ -38,7 +38,7 @@ The builds are not signed, so your system warns the first time. Then open
 | Step | Do this |
 | --- | --- |
 | 1. Store | save the store address, open the sign-in window, sign in once |
-| 2. Model | pick one. The app downloads it and runs it on your computer |
+| 2. Model | pick a llama.cpp model to download and run on your computer, or an Ollama model already on this computer or on Ollama Cloud |
 | 3. Dependencies | install what is missing. Chrome you install yourself |
 
 ## What the app gives you
@@ -47,7 +47,7 @@ The builds are not signed, so your system warns the first time. Then open
 | --- | --- |
 | Chats | separate conversations, each with its own actions |
 | Actions | every call, its result, and **Revert** where possible |
-| Live browser | the page the agent is working on |
+| Run viewer | live browser, report, video, run log and every asset of the run, inside the window |
 | Notifications | downloads, installs, model loads and updates, with logs |
 | Status bar | store, sign-in state, model |
 | Updates | macOS replaces the app in place. Windows and Linux open the download |
@@ -105,7 +105,7 @@ bigcommerce-manager login done
 | Symptom | Fix |
 | --- | --- |
 | `Signed out` or no store | Settings, Store |
-| Chat says the model is not answering | Settings, Model, Load model |
+| Chat says the model is not answering | Settings, Model, Load model, or check the Ollama server / cloud key |
 | A download stopped | press Download again |
 | Chrome missing | install Chrome, or set `BC_CHROME` |
 | `browser_launch` error | `bigcommerce-manager login restart` |
@@ -114,6 +114,8 @@ bigcommerce-manager login done
 | `not_revertible`, `not_the_newest` | see [Reverting](#reverting) |
 | Update cannot write | move the app to Applications |
 | Intel Mac model server | install llama.cpp yourself |
+| Ollama model is greyed out | it cannot call tools; pull a tool-capable model |
+| Ollama Cloud needs an API key | Settings, Model, Ollama, paste a key from ollama.com |
 
 ## Configuration
 
@@ -128,6 +130,9 @@ bigcommerce-manager login done
 | `BC_RECORD=0` | no video |
 | `BC_KEEP_FRAMES=1` | keep raw frames |
 | `BC_TRACE=1` | log DevTools calls |
+| `OLLAMA_HOST` | local Ollama address, default `http://127.0.0.1:11434` |
+| `OLLAMA_CLOUD_URL` | Ollama Cloud base, default `https://ollama.com/v1` |
+| `OLLAMA_API_KEY` | Ollama Cloud key, overrides the one saved in settings |
 
 ## Docs
 

@@ -5,6 +5,22 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Ollama models work alongside llama.cpp.** Settings lists the models already
+  set up in Ollama on this computer, and the models on Ollama Cloud once a key
+  is saved. Picking one uses it for chat without downloading or loading
+  anything; a local model that cannot call tools is shown and disabled.
+  ![Ollama models on this computer and in the cloud](docs/media/changelog/ollama.gif)
+
+- **The run opens inside the window.** The right pane has Live, Report, Video,
+  Run log and Assets tabs, so the HTML report, markdown report, recording,
+  every action and every generated file are readable without leaving the app.
+  Images and videos open in a preview, and text assets show their contents.
+  ![Report, run log, assets and the asset preview](docs/media/changelog/viewer.gif)
+
+- **The MCP tour GIF has no blank band.** Its frame now follows the page
+  screenshot's shape, and the sample recorder waits for the page content
+  instead of cutting the loading spinner. (docs only)
+
 - **Every model on offer does every operation.** Each one is run through each
   operation 15 times against a local copy of the control panel, with every
   change reverted afterwards. The app now fills in what small models leave out

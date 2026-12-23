@@ -337,3 +337,86 @@ test('no model row claims more or less than another', async () => {
   await page.waitForFunction(() => document.querySelectorAll('#model-list .choice').length > 1);
   assert.doesNotMatch(await page.locator('#model-list').textContent(), /tested|chat test|Passed|Failed/i);
 });
+
+test('Ollama models set up on this computer are listed, and one that cannot call tools is not selectable', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-model');
+  await page.waitForFunction(() => document.querySelectorAll('#model-list .choice').length > 7);
+  assert.match(await page.locator('#model-list').textContent(), /Ollama on this computer/);
+  assert.equal(await page.locator('#model-list input[value="ollama-local:qwen3:4b"]').isDisabled(), false);
+  assert.equal(await page.locator('#model-list input[value="ollama-local:qwen2.5vl:7b"]').isDisabled(), true);
+  assert.match(await page.locator('#model-list .choice.disabled').textContent(), /no tool support/);
+  await page.locator('#model-list input[value="ollama-local:qwen3:4b"]').check();
+  await page.waitForFunction(() => document.querySelector('#model-chip').textContent === 'qwen3:4b, loaded');
+  assert.match(await page.locator('#model-current').textContent(), /Ollama on this computer/);
+  assert.match(await page.locator('#ollama-line').textContent(), /answers at http:\/\/127\.0\.0\.1:11434/);
+});
+
+test('Ollama Cloud lists its models once an API key is saved, and the key is not shown again', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-model');
+  assert.match(await page.locator('#model-list').textContent(), /Save an API key below/);
+  await page.fill('#ollama-key', 'test-key');
+  await page.click('#ollama-key-save');
+  await page.waitForFunction(() => document.querySelector('#model-list input[value="ollama-cloud:glm-5.4"]') !== null);
+  assert.equal(await page.locator('#ollama-key').inputValue(), '');
+  assert.match(await page.locator('#ollama-line').textContent(), /key saved/);
+  await page.locator('#model-list input[value="ollama-cloud:glm-5.4"]').check();
+  await page.waitForFunction(() => document.querySelector('#model-chip').textContent === 'glm-5.4, loaded');
+  assert.match(await page.locator('#model-current').textContent(), /Ollama Cloud/);
+});
+
+test('an Ollama Cloud model with no key says so before a turn is sent', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-model');
+  await page.fill('#ollama-key', 'test-key');
+  await page.click('#ollama-key-save');
+  await page.waitForFunction(() => document.querySelector('#model-list input[value="ollama-cloud:glm-5.4"]') !== null);
+  await page.fill('#ollama-key', '');
+  await page.click('#ollama-key-save');
+  await page.waitForFunction(() => document.querySelector('#model-list input[value="ollama-cloud:glm-5.4"]') === null);
+  assert.match(await page.locator('#ollama-line').textContent(), /No Ollama Cloud key saved/);
+});
+
+test('the run viewer opens reports, the run log and assets inside the window', async () => {
+  await open();
+  await page.waitForFunction(() => document.querySelector('#model-chip').textContent !== '');
+  await page.click('#view-tab-report');
+  await page.waitForFunction(() => !document.querySelector('#report-frame').hidden);
+  assert.equal(await page.locator('#report-frame').getAttribute('src').then((src) => src.startsWith('data:text/html')), true);
+  await page.click('#report-md-btn');
+  await page.waitForFunction(() => !document.querySelector('#report-md').hidden);
+  assert.match(await page.locator('#report-md').textContent(), /Run 2026-12-17-182600-run/);
+  assert.equal(await page.locator('#report-md table tbody tr').count(), 4);
+  await page.click('#view-tab-log');
+  await page.waitForFunction(() => document.querySelectorAll('#run-log .run-card').length === 5);
+  assert.match(await page.locator('#run-log').textContent(), /timeout: "Saved" did not appear/);
+  await page.click('#view-tab-assets');
+  await page.waitForFunction(() => document.querySelectorAll('#asset-grid .asset-card').length === 5);
+  assert.match(await page.locator('#assets-summary').textContent(), /5 files/);
+  await page.locator('#asset-grid .asset-card', { hasText: 'mock-frame.jpg' }).click();
+  await page.waitForFunction(() => document.querySelector('#asset-view').open);
+  assert.equal(await page.locator('#asset-view img').getAttribute('src'), 'mock-frame.jpg');
+  await page.click('#asset-view-close');
+  await page.waitForFunction(() => !document.querySelector('#asset-view').open);
+});
+
+test('the run viewer reads a text asset without leaving the app', async () => {
+  await open();
+  await page.click('#view-tab-assets');
+  await page.waitForFunction(() => document.querySelectorAll('#asset-grid .asset-card').length === 5);
+  await page.locator('#asset-grid .asset-card', { hasText: 'audit.jsonl' }).click();
+  await page.waitForFunction(() => document.querySelector('#asset-view pre') !== null);
+  assert.match(await page.locator('#asset-view pre').textContent(), /"tool":"goto"/);
+  await page.click('#asset-view-close');
+});
+
+test('the video tab says when a run has no video yet', async () => {
+  await open();
+  await page.click('#view-tab-video');
+  await page.waitForFunction(() => !document.querySelector('#video-empty').hidden);
+  assert.match(await page.locator('#video-empty').textContent(), /no video yet/i);
+});

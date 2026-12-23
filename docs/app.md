@@ -9,7 +9,9 @@ flowchart LR
     W[Window] -->|commands| T[Tauri backend]
     T -->|MCP| M[manager] --> C[Chrome]
     T -->|HTTP| L[llama-server] --> G[(model file)]
+    T -->|HTTP| O[Ollama local or Cloud] --> M2[(Ollama models)]
     T --> D[(chats, settings, operations)]
+    T -->|bcm://| R[(newest run folder)]
 ```
 
 | File | Job |
@@ -18,9 +20,9 @@ flowchart LR
 | `app/tests/ui.test.mjs` | the window in a browser, on fixed data |
 | `src-tauri/src/agent.rs`, `guard.rs` | the chat loop and its rules |
 | `src-tauri/src/chats.rs` | chats and their actions |
-| `src-tauri/src/models.rs`, `llama.rs` | model catalog and server |
+| `src-tauri/src/models.rs`, `llama.rs`, `ollama.rs` | model catalog, llama.cpp server, Ollama lists |
 | `src-tauri/src/deps.rs`, `update.rs`, `ops.rs` | dependencies, updates, operations |
-| `src-tauri/src/mcp.rs`, `live.rs` | manager client, live view |
+| `src-tauri/src/mcp.rs`, `live.rs` | manager client, live view and run file protocol |
 
 ## Running it
 
@@ -38,7 +40,7 @@ npm run tauri dev      # or: npm run tauri build
 | Left | **Chats**, and **Actions** for the current chat |
 | Chat header | new chat, **Notifications**, **Settings** |
 | Centre | messages, each turn's actions as they happen, Send or Stop |
-| Right | the agent's Chrome, live, with the run's report and video |
+| Right | the run viewer: **Live**, **Report** (HTML or markdown), **Video**, **Run log** and **Assets**, all inside the window |
 | Status bar | store, sign-in state, model |
 
 ## Settings
@@ -49,7 +51,7 @@ Store until a store is saved, then Model.
 | Section | What it holds |
 | --- | --- |
 | Store | the store address, and the one-time sign-in. The app cannot sign in for you. On start the app opens the control panel and asks `bc_login` whether it is signed in, and the status bar shows `Connected`, `Signed out` or `Not set up` |
-| Model | the model in use, the list of models to choose from, and the model server |
+| Model | the model in use; llama.cpp models to download, Ollama models on this computer, Ollama Cloud models and the cloud API key |
 | Updates | the installed version, a check against the latest release, and the install |
 | Dependencies | Chrome, ffmpeg and the llama.cpp server, with the action for each |
 
@@ -73,12 +75,28 @@ flowchart LR
 
 A turn can be stopped. The action in flight finishes and stays in the log.
 
+## Run viewer
+
+![Report, run log, assets and the asset preview](media/changelog/viewer.gif)
+
+| Panel | What it shows |
+| --- | --- |
+| Live | the frame the agent's Chrome last sent, while a run is going |
+| Report | `report.html` in a frame, or the same report as rendered `report.md` |
+| Video | `video.mp4` with playback controls |
+| Run log | every action in `audit.jsonl`: time, tool, result, duration, arguments, network and a screenshot |
+| Assets | every file the run produced, with previews and sizes. Images and videos open in a lightbox; text opens as a readable file |
+
+Run files are served by the app's own `bcm://` protocol, which only reads inside
+the newest run folder. **Open run folder** is the one button that leaves the app.
+
 ## Models
 
 ![Choosing a model](media/changelog/models.gif)
 
-One list, `CATALOG` in `models.rs`, describes every model. The choice is saved in
-`settings.json`. An unknown saved id falls back to the default.
+One list, `CATALOG` in `models.rs`, describes the llama.cpp models. The choice is
+saved in `settings.json` as a catalog id, `ollama-local:<name>` or
+`ollama-cloud:<name>`. An unknown saved id falls back to the default.
 
 | Model | Size (Q4_K_M) | Licence |
 | --- | --- | --- |
@@ -93,12 +111,28 @@ One list, `CATALOG` in `models.rs`, describes every model. The choice is saved i
 A download writes to a `.part` file and renames it at the end. A file counts as
 present at 95% of its published size.
 
+### Ollama
+
+![Ollama on this computer and Ollama Cloud](media/changelog/ollama.gif)
+
+| Source | How the app uses it | Needs |
+| --- | --- | --- |
+| Ollama on this computer | lists `OLLAMA_HOST` (default `http://127.0.0.1:11434`), calls its `/v1/chat/completions`. Nothing is downloaded or loaded by the app | Ollama running, a model that supports tools |
+| Ollama Cloud | lists `https://ollama.com/v1/models` and calls `/v1/chat/completions` with the API key | an API key from ollama.com, pasted under Settings, Model, Ollama |
+
+A local Ollama model whose capabilities do not include `tools` is listed but
+greyed out with "no tool support". `OLLAMA_API_KEY` overrides the saved key and
+`OLLAMA_CLOUD_URL` moves the cloud base. The key is stored in `settings.json`
+with mode 600 and is never shown again in the window.
+
 Every model on offer must pass every operation 15 times, so none is marked as
 better tested than another.
 
 | Test | Command | Needs |
 | --- | --- | --- |
-| Every operation, every model | `scripts/eval-models.sh -n 15 all` | the model files. No store |
+| Every operation, every llama.cpp model | `scripts/eval-models.sh -n 15 all` | the model files. No store |
+| Every operation, one Ollama model | `scripts/eval-models.sh -n 15 ollama-local:<name>` | Ollama running with that model |
+| Every operation, Ollama Cloud | `OLLAMA_API_KEY=... scripts/eval-models.sh -n 15 ollama-cloud:<name>` | an API key. No store |
 | Turns on a real store | `BC_E2E=1 cargo test --release --test agent_loop` | a signed-in store and a running server |
 
 What the app does so a small model cannot get it wrong:

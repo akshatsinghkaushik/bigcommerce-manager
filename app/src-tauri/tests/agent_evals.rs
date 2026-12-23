@@ -14,7 +14,7 @@
 
 #[path = "../src/main.rs"]
 mod app;
-use app::{agent, mcp};
+use app::{agent, llama, mcp, models};
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -366,6 +366,10 @@ async fn every_operation_passes() {
         return;
     };
     let model = std::env::var("EVAL_MODEL").unwrap_or_default();
+    let target = match std::env::var("EVAL_ID") {
+        Ok(id) if !id.is_empty() => models::ChatTarget::from_id(&id, &models::Store::new(llama::data_dir())),
+        _ => models::ChatTarget::llama(),
+    };
     let repeats: usize = std::env::var("EVAL_REPEATS").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     let wanted: Vec<String> = std::env::var("EVAL_OPS").map(|v| v.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
     serve();
@@ -383,7 +387,7 @@ async fn every_operation_passes() {
             let before = panel.last_seq();
             let started = std::time::Instant::now();
             let mut history = Vec::new();
-            let result = agent::run_turn(&manager, &mut history, scenario.ask, &agent::Turn::default(), &AtomicBool::new(false), Some(&(fresh + 1..=before).collect::<Vec<u64>>())).await;
+            let result = agent::run_turn(&manager, &target, &mut history, scenario.ask, &agent::Turn::default(), &AtomicBool::new(false), Some(&(fresh + 1..=before).collect::<Vec<u64>>())).await;
             let mut errors = Vec::new();
             let (verdict, reply, tools) = match result {
                 Ok((reply, steps)) => {

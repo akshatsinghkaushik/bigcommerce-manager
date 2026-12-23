@@ -92,6 +92,47 @@ const SCENES = {
     await shot();
     await page.click('[id="model-qwen2.5-7b-instruct"]');
   },
+  async ollama(page, shot) {
+    await page.click('#settings-btn');
+    await page.click('#stab-model');
+    await page.waitForFunction(() => document.querySelectorAll('#model-list .choice').length > 6);
+    await page.locator('#model-list input[value="ollama-local:qwen3:4b"]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot();
+    await page.locator('#model-list input[value="ollama-local:qwen3:4b"]').check();
+    await page.waitForFunction(() => document.querySelector('#model-chip').textContent.includes('qwen3:4b'));
+    await page.waitForTimeout(300);
+    await shot();
+    await page.fill('#ollama-key', 'demo-key');
+    await page.click('#ollama-key-save');
+    await page.waitForFunction(() => document.querySelector('#model-list input[value="ollama-cloud:glm-5.4"]') !== null);
+    await page.locator('#model-list input[value="ollama-cloud:glm-5.4"]').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await shot();
+    await page.locator('#model-list input[value="ollama-cloud:glm-5.4"]').check();
+    await page.waitForFunction(() => document.querySelector('#model-chip').textContent.includes('glm-5.4'));
+    await page.waitForTimeout(300);
+    await shot();
+  },
+  async viewer(page, shot) {
+    await page.click('#view-tab-report');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.click('#report-md-btn');
+    await page.waitForTimeout(300);
+    await shot();
+    await page.click('#view-tab-log');
+    await page.waitForTimeout(300);
+    await shot();
+    await page.click('#view-tab-assets');
+    await page.waitForTimeout(400);
+    await shot();
+    await page.locator('#asset-grid .asset-card', { hasText: 'mock-frame.jpg' }).click();
+    await page.waitForFunction(() => document.querySelector('#asset-view').open);
+    await page.waitForTimeout(300);
+    await shot();
+    await page.click('#asset-view-close');
+  },
   async update(page, shot) {
     await page.click('#settings-btn');
     await page.click('#stab-updates');

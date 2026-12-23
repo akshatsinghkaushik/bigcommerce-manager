@@ -11,6 +11,7 @@ pub mod llama;
 pub mod live;
 pub mod mcp;
 pub mod models;
+pub mod ollama;
 pub mod ops;
 pub mod update;
 
@@ -24,6 +25,7 @@ struct App {
     manager: mcp::Manager,
     model: llama::Model,
     models: models::Store,
+    ollama: Mutex<Option<(std::time::Instant, Value)>>,
     chats: Mutex<chats::Chats>,
     ops: ops::Ops,
     turn: agent::Turn,
@@ -56,8 +58,85 @@ fn active_model(app: &App) -> Result<&'static models::CatalogEntry, String> {
     models::entry(&id).ok_or_else(|| format!("the saved model {id} is not in the catalog"))
 }
 
+fn cached_ollama(app: &App) -> Value {
+    app.ollama
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|(_, value)| value.clone()))
+        .unwrap_or_else(|| {
+            json!({
+                "local": { "reachable": false, "base": ollama::local_base(), "models": [], "error": null },
+                "cloud": {
+                    "reachable": false,
+                    "base": ollama::cloud_base(),
+                    "keySet": app.models.cloud_key().is_some(),
+                    "models": [],
+                    "error": null,
+                },
+            })
+        })
+}
+
+/// The Ollama lists change rarely and the window polls status often, so the
+/// upstream answers are reused for a few seconds.
+async fn ollama_now(app: &App) -> Value {
+    if let Ok(guard) = app.ollama.lock() {
+        if let Some((at, value)) = guard.as_ref() {
+            if at.elapsed() < std::time::Duration::from_secs(5) {
+                return value.clone();
+            }
+        }
+    }
+    let fresh = ollama::status(&app.models).await;
+    if let Ok(mut guard) = app.ollama.lock() {
+        *guard = Some((std::time::Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+fn forget_ollama(app: &App) {
+    if let Ok(mut guard) = app.ollama.lock() {
+        *guard = None;
+    }
+}
+
+fn describe_ollama(app: &App, ollama: &Value) -> Option<Value> {
+    let id = app.models.active_id();
+    let (name, provider) = models::ollama_target(&id)?;
+    let side = match provider {
+        models::Provider::OllamaLocal => &ollama["local"],
+        _ => &ollama["cloud"],
+    };
+    let found = side["models"].as_array().and_then(|list| list.iter().find(|m| m["id"] == name));
+    let bytes = found.and_then(|m| m["bytes"].as_u64()).unwrap_or(0);
+    let tools = found.and_then(|m| m["tools"].as_bool()).unwrap_or(provider == models::Provider::OllamaCloud);
+    Some(json!({
+        "id": id,
+        "name": name,
+        "provider": provider.id(),
+        "providerLabel": provider.label(),
+        "tools": tools,
+        "file": Value::Null,
+        "url": side["base"],
+        "bytes": bytes,
+        "sizeBytes": bytes,
+        "parameterSize": found.and_then(|m| m["parameterSize"].as_str()).unwrap_or(""),
+        "quantization": found.and_then(|m| m["quantization"].as_str()).unwrap_or(""),
+        "licence": "",
+        "note": if provider == models::Provider::OllamaLocal { "Served by Ollama on this computer." } else { "Served by Ollama Cloud." },
+        "present": true,
+        "reachable": side["reachable"],
+        "error": side["error"],
+    }))
+}
+
 fn model_status(app: &App) -> Value {
-    let active = active_model(app).map(|e| app.models.describe(e)).unwrap_or(Value::Null);
+    let ollama = cached_ollama(app);
+    let active_id = app.models.active_id();
+    let active = match models::entry(&active_id) {
+        Some(entry) => app.models.describe(entry),
+        None => describe_ollama(app, &ollama).unwrap_or(Value::Null),
+    };
     json!({
         "active": active,
         "catalog": models::CATALOG.iter().map(|e| app.models.describe(e)).collect::<Vec<_>>(),
@@ -66,10 +145,12 @@ fn model_status(app: &App) -> Value {
         "running": app.model.is_running(),
         "endpoint": llama::endpoint("/v1"),
         "log": app.model.last_log(),
+        "ollama": ollama,
     })
 }
 
 async fn model_status_now(app: &App) -> Value {
+    ollama_now(app).await;
     let mut status = model_status(app);
     status["reachable"] = json!(llama::server_answers().await);
     status["served"] = json!(llama::served_model().await);
@@ -145,7 +226,8 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
         chats.active().actions.iter().filter(|a| a.run == run_before).map(|a| a.seq).collect()
     })?;
     state.stop.store(false, std::sync::atomic::Ordering::SeqCst);
-    let result = agent::run_turn(&state.manager, &mut history, &text, &state.turn, &state.stop, Some(&mine)).await;
+    let target = models::ChatTarget::active(&state.models);
+    let result = agent::run_turn(&state.manager, &target, &mut history, &text, &state.turn, &state.stop, Some(&mine)).await;
 
     let (run, last) = recorded(&state);
     let first = if run == run_before { last_before + 1 } else { 1 };
@@ -268,15 +350,21 @@ fn artifacts() -> Value {
 }
 
 #[tauri::command]
+fn run_text(name: String) -> Result<String, String> {
+    live::run_text(&name)
+}
+
+#[tauri::command]
 async fn model_status_command(state: State<'_, App>) -> Result<Value, String> {
     Ok(model_status_now(&state).await)
 }
 
 #[tauri::command]
-fn model_select(id: String, state: State<'_, App>) -> Result<Value, String> {
+async fn model_select(id: String, state: State<'_, App>) -> Result<Value, String> {
     state.models.set_active(&id)?;
     state.model.stop();
-    Ok(model_status(&state))
+    forget_ollama(&state);
+    Ok(model_status_now(&state).await)
 }
 
 #[tauri::command]
@@ -287,11 +375,24 @@ async fn model_download(id: String, state: State<'_, App>) -> Result<Value, Stri
     op.end(&result);
     result?;
     op.line("info", &format!("{} is ready", entry.name));
-    Ok(model_status(&state))
+    Ok(model_status_now(&state).await)
 }
 
 #[tauri::command]
-fn model_start(app: AppHandle, state: State<'_, App>) -> Result<Value, String> {
+async fn model_start(app: AppHandle, state: State<'_, App>) -> Result<Value, String> {
+    if models::ollama_target(&state.models.active_id()).is_some() {
+        let status = model_status_now(&state).await;
+        let reachable = status["active"]["reachable"].as_bool().unwrap_or(false);
+        let tools = status["active"]["tools"].as_bool().unwrap_or(true);
+        let message = if !reachable {
+            status["active"]["error"].as_str().unwrap_or("Ollama is not reachable").to_string()
+        } else if !tools {
+            format!("{} does not support tools", status["active"]["name"].as_str().unwrap_or("this model"))
+        } else {
+            "Served by Ollama; nothing to load".to_string()
+        };
+        return Ok(json!({ "ok": reachable && tools, "message": message, "status": status }));
+    }
     let entry = active_model(&state)?;
     if !state.models.is_present(entry) {
         return Err(format!("{} is not downloaded yet", entry.name));
@@ -330,11 +431,25 @@ async fn wait_for_server(app: AppHandle, op: ops::OpHandle) {
 }
 
 #[tauri::command]
-fn model_stop(state: State<'_, App>) -> Value {
+async fn model_stop(state: State<'_, App>) -> Result<Value, String> {
     let op = state.ops.begin("model", "Stop the model server");
     state.model.stop();
     op.finish("done", "stopped");
-    model_status(&state)
+    Ok(model_status_now(&state).await)
+}
+
+/// Save or clear the Ollama Cloud API key. The key is never sent back to the window.
+#[tauri::command]
+async fn ollama_set_key(key: String, state: State<'_, App>) -> Result<Value, String> {
+    state.models.set_cloud_key(Some(&key))?;
+    forget_ollama(&state);
+    Ok(model_status_now(&state).await)
+}
+
+#[tauri::command]
+async fn ollama_refresh(state: State<'_, App>) -> Result<Value, String> {
+    forget_ollama(&state);
+    Ok(model_status_now(&state).await)
 }
 
 #[tauri::command]
@@ -407,6 +522,7 @@ fn new_app(handle: AppHandle) -> App {
         manager: mcp::Manager::new(mcp::manager_binary()),
         model: llama::Model::new(handle.clone()),
         models: models::Store::new(llama::data_dir()),
+        ollama: Mutex::new(None),
         chats: Mutex::new(chats::Chats::load(&llama::data_dir())),
         turn: agent::Turn::default(),
         stop: std::sync::atomic::AtomicBool::new(false),
@@ -420,6 +536,9 @@ fn new_app(handle: AppHandle) -> App {
 fn main() {
     mcp::refresh_copy();
     tauri::Builder::default()
+        .register_uri_scheme_protocol("bcm", |_ctx, request| {
+            live::serve_asset(request.uri().path(), request.headers().get("range").and_then(|value| value.to_str().ok()))
+        })
         .setup(|app| {
             app.manage(new_app(app.handle().clone()));
             if let Some(window) = app.get_webview_window("main") {
@@ -445,6 +564,7 @@ fn main() {
             turn_state,
             live_state,
             artifacts,
+            run_text,
             store_set,
             login,
             model_status_command,
@@ -452,6 +572,8 @@ fn main() {
             model_download,
             model_start,
             model_stop,
+            ollama_set_key,
+            ollama_refresh,
             deps_status,
             deps_install,
             update_check,

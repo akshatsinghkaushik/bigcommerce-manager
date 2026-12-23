@@ -27,19 +27,41 @@ finish() {
 
 export BC_RECORD=1
 
+# The control panel paints a spinner before its content. Without waiting for the
+# content, the last seconds of the video are the spinner and the GIF is empty.
+wait_for() {
+  label="$1"; needle="$2"
+  i=0
+  while [ "$i" -lt 40 ]; do
+    BC_SESSION_LABEL="$label" "$BIN" page --mode text --limit 120 2>/dev/null | grep -q "$needle" && return 0
+    sleep 1
+    i=$((i + 1))
+  done
+  echo "warning: $label never showed $needle" >&2
+}
+
 BC_SESSION_LABEL=sample-browse-products "$BIN" goto /manage/products >/dev/null 2>&1
+wait_for sample-browse-products "View Products"
 BC_SESSION_LABEL=sample-browse-products "$BIN" page --mode elements --max 40 >/dev/null 2>&1
+sleep 2
 finish browse-products
 
 BC_SESSION_LABEL=sample-filter-products "$BIN" goto /manage/products >/dev/null 2>&1
+wait_for sample-filter-products "View Products"
 BC_SESSION_LABEL=sample-filter-products "$BIN" type "sample" --text "Filter by Keyword" >/dev/null 2>&1
 BC_SESSION_LABEL=sample-filter-products "$BIN" click --text "Filter" >/dev/null 2>&1
+wait_for sample-filter-products "matched"
+sleep 2
 finish filter-products
 
 BC_SESSION_LABEL=sample-open-add-product "$BIN" goto /manage/products/add >/dev/null 2>&1
+wait_for sample-open-add-product "Add product"
 BC_SESSION_LABEL=sample-open-add-product "$BIN" page --mode elements --max 30 >/dev/null 2>&1
+sleep 2
 finish open-add-product
 
 BC_SESSION_LABEL=sample-customers "$BIN" goto /manage/customers >/dev/null 2>&1
+wait_for sample-customers "Customers"
 BC_SESSION_LABEL=sample-customers "$BIN" query "table tbody tr" --limit 5 >/dev/null 2>&1
+sleep 2
 finish customers-list

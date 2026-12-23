@@ -12,9 +12,9 @@ use std::sync::Mutex;
 use serde_json::{json, Value};
 
 use super::guard::{attached_answer, best_label, compact, direct_answer, file_to_attach, offered, only_attaches, prepare, refusal, repeat_refusal, required, same_again, undo_list};
-use super::llama::endpoint;
 use super::live;
 use super::mcp::Manager;
+use super::models::{ChatTarget, Provider};
 
 const MAX_STEPS: usize = 12;
 /// One reply can carry many calls, so calls are capped as well as replies.
@@ -198,10 +198,63 @@ fn with_real_label(manager: &Manager, name: &str, args: &Value) -> Result<Option
     Ok(Some(manager.with(|m| m.call(name, again))?))
 }
 
+/// The request body for one model call. llama.cpp is told not to think through
+/// the model's template; Ollama takes its own `think` flag and rejects the
+/// llama.cpp template setting.
+pub fn chat_body(target: &ChatTarget, messages: Vec<Value>, tools: Value) -> Value {
+    let mut body = json!({
+        "model": target.model,
+        "messages": messages,
+        "tools": tools,
+        "tool_choice": "auto",
+        "temperature": 0.2,
+        // Ollama models that think spend part of the reply on their reasoning;
+        // the cap has to leave room for the call that follows it.
+        "max_tokens": if target.provider == Provider::LlamaCpp { 1024 } else { 4096 },
+    });
+    if target.provider == Provider::LlamaCpp {
+        // A thinking model spends minutes a turn on these small steps.
+        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+    } else {
+        body["think"] = json!(false);
+    }
+    body
+}
+
+/// Send one chat request to the active target. A refused request keeps the
+/// server's message, because that is where Ollama says a model has no tools or
+/// the key was rejected.
+pub async fn complete(target: &ChatTarget, body: &Value) -> Result<Value, String> {
+    let mut request = reqwest::Client::new().post(&target.url).json(body);
+    if let Some(key) = &target.api_key {
+        request = request.bearer_auth(key);
+    }
+    let answer = request
+        .send()
+        .await
+        .map_err(|e| {
+            if target.provider == Provider::LlamaCpp {
+                format!("the model server is not answering ({e}); start it from the model panel")
+            } else {
+                format!("{} is not answering at {} ({e})", target.provider.label(), target.url)
+            }
+        })?;
+    let status = answer.status();
+    let text = answer.text().await.map_err(|e| e.to_string())?;
+    let reply: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("{} answered {status}: {}", target.provider.label(), text.chars().take(240).collect::<String>()))?;
+    if !status.is_success() {
+        let why = reply.pointer("/error/message").and_then(Value::as_str).unwrap_or("the request was refused");
+        return Err(format!("{} answered {status}: {why}", target.provider.label()));
+    }
+    Ok(reply)
+}
+
 /// One user turn: model, tools, model again, until it answers, is stopped, or
 /// runs out of steps. Whatever ran before a stop is in the manager's audit log.
 pub async fn run_turn(
     manager: &Manager,
+    target: &ChatTarget,
     history: &mut Vec<Value>,
     user_text: &str,
     turn: &Turn,
@@ -252,25 +305,8 @@ pub async fn run_turn(
         turn.thinking.store(true, Ordering::SeqCst);
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
         messages.extend(history.iter().cloned());
-        let body = json!({
-            "model": "local",
-            "messages": messages,
-            "tools": without_a_third_read(tool_specs(&tools, user_text), &steps),
-            "tool_choice": "auto",
-            "temperature": 0.2,
-            "max_tokens": 1024,
-            // A thinking model spends minutes a turn on these small steps.
-            "chat_template_kwargs": { "enable_thinking": false },
-        });
-        let reply: Value = reqwest::Client::new()
-            .post(endpoint("/v1/chat/completions"))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| format!("the model server is not answering ({e}); start it from the model panel"))?
-            .json()
-            .await
-            .map_err(|e| e.to_string())?;
+        let body = chat_body(target, messages, without_a_third_read(tool_specs(&tools, user_text), &steps));
+        let reply = complete(target, &body).await?;
 
         turn.thinking.store(false, Ordering::SeqCst);
         let message = reply
@@ -437,7 +473,8 @@ pub fn run_artifacts() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{repeats_failure, without_a_third_read, Step};
+    use super::super::models::{ChatTarget, Provider};
+    use super::{chat_body, repeats_failure, without_a_third_read, Step};
     use serde_json::json;
 
     fn read() -> Step {
@@ -454,6 +491,72 @@ mod tests {
     fn a_second_page_read_is_still_offered() {
         let specs = json!([{ "function": { "name": "bc_page" } }]);
         assert_eq!(without_a_third_read(specs.clone(), &[read()]), specs);
+    }
+
+    #[test]
+    fn each_provider_gets_its_own_model_name_and_thinking_flag() {
+        let llama = chat_body(&ChatTarget::llama(), vec![], json!([]));
+        assert_eq!(llama["model"], "local");
+        assert_eq!(llama["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(llama.get("think").is_none());
+
+        let ollama = chat_body(
+            &ChatTarget { provider: Provider::OllamaCloud, url: "https://ollama.com/v1/chat/completions".into(), model: "deepseek-v4.1-flash:1214".into(), api_key: Some("k".into()) },
+            vec![],
+            json!([]),
+        );
+        assert_eq!(ollama["model"], "deepseek-v4.1-flash:1214");
+        assert_eq!(ollama["think"], false);
+        assert!(ollama.get("chat_template_kwargs").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cloud_request_carries_the_key_and_surfaces_a_refusal() {
+        use super::complete;
+        use super::super::models::ChatTarget;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use serde_json::{json, Value};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for answer in ["{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"done\"}}]}", "{\"error\":{\"message\":\"model does not support tools\"}}"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw = Vec::new();
+                let mut buffer = [0u8; 4096];
+                loop {
+                    let n = stream.read(&mut buffer).unwrap();
+                    raw.extend_from_slice(&buffer[..n]);
+                    if let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&raw[..end]).to_string();
+                        let length: usize = head.lines().find_map(|l| l.strip_prefix("content-length: ").or_else(|| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse().ok())).unwrap_or(0);
+                        while raw.len() < end + 4 + length {
+                            let n = stream.read(&mut buffer).unwrap();
+                            if n == 0 { break; }
+                            raw.extend_from_slice(&buffer[..n]);
+                        }
+                        break;
+                    }
+                }
+                seen.push(String::from_utf8_lossy(&raw).to_string());
+                let status = if answer.contains("error") { "400 Bad Request" } else { "200 OK" };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+            }
+            seen
+        });
+
+        let target = ChatTarget { provider: Provider::OllamaCloud, url: format!("http://127.0.0.1:{port}/v1/chat/completions"), model: "glm-5.4".into(), api_key: Some("secret-key".into()) };
+        let body = chat_body(&target, vec![json!({"role":"user","content":"hi"})], json!([]));
+        let reply: Value = complete(&target, &body).await.expect("the first answer is a reply");
+        assert_eq!(reply["choices"][0]["message"]["content"], "done");
+        let refused = complete(&target, &body).await.expect_err("a 400 is an error");
+        assert!(refused.contains("model does not support tools"), "{refused}");
+        let seen = server.join().unwrap();
+        assert!(seen[0].contains("authorization: Bearer secret-key") || seen[0].contains("Authorization: Bearer secret-key"), "{}", seen[0]);
+        assert!(seen[0].contains("\"model\":\"glm-5.4\""));
+        assert!(seen[0].contains("\"think\":false"));
     }
 
     #[test]

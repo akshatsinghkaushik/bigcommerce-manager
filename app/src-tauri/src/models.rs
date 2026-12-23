@@ -5,6 +5,96 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use super::llama;
+use super::ollama;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Provider {
+    LlamaCpp,
+    OllamaLocal,
+    OllamaCloud,
+}
+
+impl Provider {
+    pub fn id(self) -> &'static str {
+        match self {
+            Provider::LlamaCpp => "llama.cpp",
+            Provider::OllamaLocal => "ollama-local",
+            Provider::OllamaCloud => "ollama-cloud",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Provider::LlamaCpp => "llama.cpp on this computer",
+            Provider::OllamaLocal => "Ollama on this computer",
+            Provider::OllamaCloud => "Ollama Cloud",
+        }
+    }
+}
+
+pub const OLLAMA_LOCAL_PREFIX: &str = "ollama-local:";
+pub const OLLAMA_CLOUD_PREFIX: &str = "ollama-cloud:";
+
+/// An Ollama id is its model name behind the provider prefix, because one model
+/// can exist both locally and in the cloud.
+pub fn ollama_target(id: &str) -> Option<(&str, Provider)> {
+    if let Some(name) = id.strip_prefix(OLLAMA_LOCAL_PREFIX) {
+        return (!name.is_empty()).then_some((name, Provider::OllamaLocal));
+    }
+    id.strip_prefix(OLLAMA_CLOUD_PREFIX).filter(|name| !name.is_empty()).map(|name| (name, Provider::OllamaCloud))
+}
+
+pub fn is_valid_id(id: &str) -> bool {
+    entry(id).is_some() || ollama_target(id).is_some()
+}
+
+/// Where a chat turn is sent. llama.cpp serves whatever file it was started
+/// with under the name `local`; Ollama needs the real model name, and its cloud
+/// endpoint needs the API key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChatTarget {
+    pub provider: Provider,
+    pub url: String,
+    pub model: String,
+    pub api_key: Option<String>,
+}
+
+impl ChatTarget {
+    pub fn llama() -> Self {
+        Self {
+            provider: Provider::LlamaCpp,
+            url: llama::endpoint("/v1/chat/completions"),
+            model: "local".to_string(),
+            api_key: None,
+        }
+    }
+
+    pub fn from_id(id: &str, store: &Store) -> Self {
+        match ollama_target(id) {
+            Some((name, Provider::OllamaLocal)) => Self {
+                provider: Provider::OllamaLocal,
+                url: ollama::local_chat_url(),
+                model: name.to_string(),
+                api_key: None,
+            },
+            Some((name, Provider::OllamaCloud)) => Self {
+                provider: Provider::OllamaCloud,
+                url: ollama::cloud_chat_url(),
+                model: name.to_string(),
+                api_key: store.cloud_key(),
+            },
+            _ => Self::llama(),
+        }
+    }
+
+    pub fn active(store: &Store) -> Self {
+        Self::from_id(&store.active_id(), store)
+    }
+
+    pub fn is_ollama(&self) -> bool {
+        self.provider != Provider::LlamaCpp
+    }
+}
 
 pub struct CatalogEntry {
     pub id: &'static str,
@@ -115,25 +205,73 @@ impl Store {
         self.model_size(entry.file) >= entry.bytes / 20 * 19
     }
 
+    fn settings(&self) -> Value {
+        std::fs::read_to_string(self.settings_path())
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}))
+    }
+
+    fn save_settings(&self, settings: &Value) -> Result<(), String> {
+        std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
+        std::fs::write(self.settings_path(), settings.to_string()).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // The file can hold the Ollama Cloud API key.
+            let _ = std::fs::set_permissions(self.settings_path(), std::fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
+    }
+
     /// The saved choice, or the default. A saved id that is no longer in the
     /// catalog falls back to the default rather than failing on every call.
     pub fn active_id(&self) -> String {
-        let saved = std::fs::read_to_string(self.settings_path())
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string));
+        let saved = self.settings().get("model").and_then(Value::as_str).map(str::to_string);
         match saved {
-            Some(id) if entry(&id).is_some() => id,
+            Some(id) if is_valid_id(&id) => id,
             _ => DEFAULT.to_string(),
         }
     }
 
     pub fn set_active(&self, id: &str) -> Result<(), String> {
-        if entry(id).is_none() {
+        if !is_valid_id(id) {
             return Err(format!("unknown model {id}"));
         }
-        std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
-        std::fs::write(self.settings_path(), json!({ "model": id }).to_string()).map_err(|e| e.to_string())
+        let mut settings = self.settings();
+        settings["model"] = json!(id);
+        self.save_settings(&settings)
+    }
+
+    /// Ollama Cloud key: the environment wins, so a CI or shell session can
+    /// keep it out of the settings file.
+    pub fn cloud_key(&self) -> Option<String> {
+        std::env::var("OLLAMA_API_KEY")
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .or_else(|| self.stored_cloud_key())
+    }
+
+    pub fn stored_cloud_key(&self) -> Option<String> {
+        self.settings()
+            .get("ollamaKey")
+            .and_then(Value::as_str)
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+    }
+
+    pub fn set_cloud_key(&self, key: Option<&str>) -> Result<(), String> {
+        let mut settings = self.settings();
+        match key.map(str::trim).filter(|key| !key.is_empty()) {
+            Some(key) => settings["ollamaKey"] = json!(key),
+            None => {
+                if let Some(map) = settings.as_object_mut() {
+                    map.remove("ollamaKey");
+                }
+            }
+        }
+        self.save_settings(&settings)
     }
 
     pub fn describe(&self, entry: &CatalogEntry) -> Value {
@@ -141,6 +279,9 @@ impl Store {
         json!({
             "id": entry.id,
             "name": entry.name,
+            "provider": Provider::LlamaCpp.id(),
+            "providerLabel": Provider::LlamaCpp.label(),
+            "tools": true,
             "file": entry.file,
             "url": entry.url,
             "bytes": entry.bytes,
@@ -228,6 +369,67 @@ mod tests {
         let entry = entry("qwen3.5-4b");
         scratch.write(entry.file, (entry.bytes / 20 * 19) as usize);
         assert!(Store::new(&scratch.0).is_present(entry));
+    }
+
+    #[test]
+    fn ollama_ids_round_trip_with_the_provider_prefix() {
+        assert_eq!(super::ollama_target("ollama-local:qwen3:4b"), Some(("qwen3:4b", super::Provider::OllamaLocal)));
+        assert_eq!(super::ollama_target("ollama-cloud:deepseek-v4.1-flash:1214"), Some(("deepseek-v4.1-flash:1214", super::Provider::OllamaCloud)));
+        assert_eq!(super::ollama_target("ollama-local:"), None);
+        assert_eq!(super::ollama_target("qwen3.5-4b"), None);
+    }
+
+    #[test]
+    fn an_ollama_model_can_be_saved_and_kept() {
+        let scratch = Scratch::new("ollama-choice");
+        let store = Store::new(&scratch.0);
+        store.set_active("ollama-local:qwen3:4b").unwrap();
+        assert_eq!(store.active_id(), "ollama-local:qwen3:4b");
+        store.set_active("ollama-cloud:deepseek-v4.1-flash:1214").unwrap();
+        assert_eq!(store.active_id(), "ollama-cloud:deepseek-v4.1-flash:1214");
+    }
+
+    #[test]
+    fn the_cloud_key_survives_a_model_change_and_can_be_cleared() {
+        let scratch = Scratch::new("cloud-key");
+        let store = Store::new(&scratch.0);
+        store.set_cloud_key(Some("  secret-key  ")).unwrap();
+        assert_eq!(store.stored_cloud_key().as_deref(), Some("secret-key"));
+        store.set_active("ollama-cloud:deepseek-v4.1-flash:1214").unwrap();
+        assert_eq!(store.stored_cloud_key().as_deref(), Some("secret-key"));
+        assert_eq!(store.active_id(), "ollama-cloud:deepseek-v4.1-flash:1214");
+        store.set_cloud_key(Some("   ")).unwrap();
+        assert_eq!(store.stored_cloud_key(), None);
+        store.set_cloud_key(Some("again")).unwrap();
+        store.set_cloud_key(None).unwrap();
+        assert_eq!(store.stored_cloud_key(), None);
+        assert_eq!(store.active_id(), "ollama-cloud:deepseek-v4.1-flash:1214");
+    }
+
+    #[test]
+    fn a_chat_target_follows_the_provider() {
+        let scratch = Scratch::new("chat-target");
+        let store = Store::new(&scratch.0);
+        store.set_active("qwen3.5-4b").unwrap();
+        let llama = super::ChatTarget::active(&store);
+        assert_eq!((llama.provider, llama.model.as_str()), (super::Provider::LlamaCpp, "local"));
+        assert!(llama.url.ends_with("/v1/chat/completions"));
+
+        store.set_active("ollama-local:qwen3:4b").unwrap();
+        let local = super::ChatTarget::active(&store);
+        assert_eq!((local.provider, local.model.as_str()), (super::Provider::OllamaLocal, "qwen3:4b"));
+        assert!(local.url.ends_with("/v1/chat/completions"));
+        assert!(local.api_key.is_none());
+
+        store.set_active("ollama-cloud:deepseek-v4.1-flash:1214").unwrap();
+        store.set_cloud_key(Some("stored-key")).unwrap();
+        let cloud = super::ChatTarget::active(&store);
+        assert_eq!((cloud.provider, cloud.model.as_str()), (super::Provider::OllamaCloud, "deepseek-v4.1-flash:1214"));
+        assert!(cloud.url.ends_with("/chat/completions"));
+        // An environment key would win, so only check when it is unset.
+        if std::env::var_os("OLLAMA_API_KEY").is_none() {
+            assert_eq!(cloud.api_key.as_deref(), Some("stored-key"));
+        }
     }
 
     #[test]

@@ -53,8 +53,9 @@ part of the change. Do them before you report the work as done.
 | `src/session.rs` | audit.jsonl, screenshots, frames, report.html/md, video.mp4 |
 | `src/inventory.rs`, `src/changelog.rs` | the page crawler and the docs changelog watcher |
 | `app/src-tauri/src/agent.rs` | the chat loop |
-| `app/src-tauri/src/models.rs` | the model catalog and the saved choice |
+| `app/src-tauri/src/models.rs` | the model catalog, the saved choice and the chat target |
 | `app/src-tauri/src/llama.rs` | the model server process and the downloader |
+| `app/src-tauri/src/ollama.rs` | Ollama on this computer and Ollama Cloud model lists |
 | `app/src-tauri/src/deps.rs` | Chrome, ffmpeg and the llama.cpp server |
 | `app/src-tauri/src/update.rs` | release lookup and the in-place update |
 | `app/src-tauri/src/ops.rs` | one record per operation: state, progress, log |
@@ -176,6 +177,10 @@ process: see `tests/revert_live.rs`.
 - **A put back may reopen a page.** When the action happened on another page,
   `return_to` goes there first, which drops unsaved entries on the current
   page. The result says so with `reopened`.
+- **Run files are served to the window over `bcm://`.** The protocol handler in
+  `main.rs` serves only files inside the newest run folder, with Range support
+  for video. The Report, Video, Run log and Assets panels read everything from
+  there; nothing opens an external app except the explicit open-folder buttons.
 - **The turn is read, not pushed.** `agent::Turn` holds the running flag, the
   thinking flag and the calls. `turn_state` returns it. `agent_cancel` sets a
   flag that `run_turn` reads before its next action.
@@ -187,10 +192,19 @@ process: see `tests/revert_live.rs`.
 
 ## The model
 
-The chat runs on a llama.cpp server that the app starts on a GGUF file from
-`CATALOG` in `app/src-tauri/src/models.rs`. The catalog is the only place a
-model is described: add a model there and nowhere else. The chosen model is saved
-as its id in `settings.json` in the app's data directory.
+The chat runs on one of three providers. llama.cpp serves a GGUF file from
+`CATALOG` in `app/src-tauri/src/models.rs`, which the app starts and downloads.
+Ollama on this computer is listed from its local `/api/tags` and needs no
+download. Ollama Cloud is listed from `https://ollama.com/v1` with an API key
+saved in `settings.json` (or `OLLAMA_API_KEY`). The chosen model is saved as its
+id there: a catalog id, `ollama-local:<name>` or `ollama-cloud:<name>`. The
+provider prefix is the whole difference; `ChatTarget` in `models.rs` turns it
+into the URL, the model name and the key.
+
+An Ollama model that reports `tools` false is shown but cannot be chosen: the
+agent cannot run without tool calls. `OLLAMA_HOST` and `OLLAMA_CLOUD_URL` move
+the two Ollama endpoints. The cloud key is written mode 600 and never sent back
+to the window.
 
 The default is Qwen2.5 7B Instruct Q4_K_M (`models/model.gguf`, the file name
 from before the catalog existed). Every model on offer passes every scenario 15

@@ -4,9 +4,12 @@
 #   scripts/eval-models.sh [-n repeats] [-o ops] <model id>...
 #   scripts/eval-models.sh all
 #
-# A model id is one from app/src-tauri/src/models.rs. Its file must already be
-# in the app's models folder. Results go to evals/results/<model>.jsonl and a
-# summary is printed. Exit code 1 means a run failed.
+# A model id is one from app/src-tauri/src/models.rs (a llama.cpp catalog id),
+# or an Ollama model: ollama-local:<name> for the Ollama on this computer and
+# ollama-cloud:<name> for Ollama Cloud (needs OLLAMA_API_KEY in the
+# environment). A llama.cpp model's file must already be in the app's models
+# folder. Results go to evals/results/<model>.jsonl and a summary is printed.
+# Exit code 1 means a run failed.
 set -u
 cd "$(dirname "$0")/.."
 repeats=1
@@ -33,23 +36,32 @@ export BCM_SERVER_PORT=8089
 mkdir -p evals/results
 failed=0
 for model in "${models[@]}"; do
-  file="$data/models/$model.gguf"
-  [ "$model" = qwen2.5-7b-instruct ] && file="$data/models/model.gguf"
-  [ -f "$file" ] || { echo "$model: file missing, skipped"; failed=1; continue; }
-  "$server" -m "$file" --port $BCM_SERVER_PORT --host 127.0.0.1 --jinja -c 16384 > "$scratch/$model.server.log" 2>&1 &
-  pid=$!
-  until curl -s -m 2 "http://127.0.0.1:$BCM_SERVER_PORT/health" | grep -q '"ok"'; do
-    kill -0 $pid 2>/dev/null || break
-    sleep 1
-  done
-  out="$PWD/evals/results/$model.jsonl"
+  pid=""
+  case "$model" in
+    ollama-local:*|ollama-cloud:*) ;;
+    *)
+      file="$data/models/$model.gguf"
+      [ "$model" = qwen2.5-7b-instruct ] && file="$data/models/model.gguf"
+      [ -f "$file" ] || { echo "$model: file missing, skipped"; failed=1; continue; }
+      "$server" -m "$file" --port $BCM_SERVER_PORT --host 127.0.0.1 --jinja -c 16384 > "$scratch/$model.server.log" 2>&1 &
+      pid=$!
+      until curl -s -m 2 "http://127.0.0.1:$BCM_SERVER_PORT/health" | grep -q '"ok"'; do
+        kill -0 $pid 2>/dev/null || break
+        sleep 1
+      done
+      ;;
+  esac
+  slug=$(printf '%s' "$model" | tr ':' '-')
+  out="$PWD/evals/results/$slug.jsonl"
   : > "$out"
   # A fresh browser profile and run per model, so one cannot upset the next.
-  export BC_PROFILE="$scratch/$model-profile" BC_SESSIONS_ROOT="$scratch/$model-sessions"
-  (cd app/src-tauri && EVAL_OUT="$out" EVAL_MODEL="$model" EVAL_REPEATS="$repeats" \
-    env EVAL_OPS="$ops" cargo test --release -q --test agent_evals -- --nocapture > "$PWD/../../evals/results/$model.log" 2>&1) || failed=1
-  kill $pid 2>/dev/null
-  wait $pid 2>/dev/null
+  export BC_PROFILE="$scratch/$slug-profile" BC_SESSIONS_ROOT="$scratch/$slug-sessions"
+  (cd app/src-tauri && EVAL_OUT="$out" EVAL_MODEL="$model" EVAL_ID="$model" EVAL_REPEATS="$repeats" \
+    env EVAL_OPS="$ops" cargo test --release -q --test agent_evals -- --nocapture > "$PWD/../../evals/results/$slug.log" 2>&1) || failed=1
+  if [ -n "$pid" ]; then
+    kill $pid 2>/dev/null
+    wait $pid 2>/dev/null
+  fi
   python3 -I scripts/eval-summary.py "$out"
 done
 exit $failed

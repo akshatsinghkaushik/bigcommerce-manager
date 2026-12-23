@@ -64,11 +64,49 @@
       </section>
       <section id="view" class="pane" aria-labelledby="view-title">
         <div class="pane-head">
-          <h2 id="view-title">Live browser</h2>
+          <h2 id="view-title">Run</h2>
           <span id="run" class="muted"></span>
         </div>
-        <div id="frame-wrap"><img id="frame" alt="The browser the agent is driving" /></div>
-        <div id="artifacts" class="artifacts muted"></div>
+        <div class="view-tabs" role="tablist" aria-label="Run views">
+          <button id="view-tab-live" class="tab" role="tab" aria-selected="true" aria-controls="view-panel-live">Live</button>
+          <button id="view-tab-report" class="tab" role="tab" aria-selected="false" aria-controls="view-panel-report" tabindex="-1">Report</button>
+          <button id="view-tab-video" class="tab" role="tab" aria-selected="false" aria-controls="view-panel-video" tabindex="-1">Video</button>
+          <button id="view-tab-log" class="tab" role="tab" aria-selected="false" aria-controls="view-panel-log" tabindex="-1">Run log</button>
+          <button id="view-tab-assets" class="tab" role="tab" aria-selected="false" aria-controls="view-panel-assets" tabindex="-1">Assets</button>
+        </div>
+        <div id="view-panel-live" class="view-panel" role="tabpanel" aria-labelledby="view-tab-live">
+          <div id="frame-wrap"><img id="frame" alt="The browser the agent is driving" /></div>
+        </div>
+        <div id="view-panel-report" class="view-panel" role="tabpanel" aria-labelledby="view-tab-report" hidden>
+          <div class="view-toolbar">
+            <div class="seg" role="group" aria-label="Report format">
+              <button id="report-html-btn" class="seg-btn" type="button" aria-pressed="true">Formatted</button>
+              <button id="report-md-btn" class="seg-btn" type="button" aria-pressed="false">Markdown</button>
+            </div>
+            <span class="spacer"></span>
+            <button id="report-open-btn" class="quiet" type="button">Open in browser</button>
+          </div>
+          <iframe id="report-frame" class="report-frame" title="Run report"></iframe>
+          <article id="report-md" class="report-md" hidden></article>
+          <p id="report-empty" class="empty" hidden>This run has no report yet. It is built when the run stops.</p>
+        </div>
+        <div id="view-panel-video" class="view-panel" role="tabpanel" aria-labelledby="view-tab-video" hidden>
+          <div id="video-wrap" class="video-wrap"><video id="run-video" controls playsinline preload="metadata"></video></div>
+          <p id="video-empty" class="empty" hidden>This run has no video yet. It is built from the recorded frames when the run stops.</p>
+        </div>
+        <div id="view-panel-log" class="view-panel" role="tabpanel" aria-labelledby="view-tab-log" hidden>
+          <div id="run-log" class="run-log"></div>
+          <p id="run-log-empty" class="empty" hidden>No actions recorded in this run yet.</p>
+        </div>
+        <div id="view-panel-assets" class="view-panel" role="tabpanel" aria-labelledby="view-tab-assets" hidden>
+          <div class="view-toolbar">
+            <span id="assets-summary" class="muted"></span>
+            <span class="spacer"></span>
+            <button id="open-folder" class="quiet" type="button">Open run folder</button>
+          </div>
+          <div id="asset-grid" class="asset-grid"></div>
+          <p id="assets-empty" class="empty" hidden>This run has not produced any files yet.</p>
+        </div>
       </section>
     </main>
     <footer id="statusbar">
@@ -78,6 +116,13 @@
       <span id="model-chip" class="status"></span>
     </footer>
     <div id="toasts" class="toasts" aria-live="polite"></div>
+    <dialog id="asset-view" class="asset-dialog" aria-labelledby="asset-view-title">
+      <div class="asset-dialog-head">
+        <h2 id="asset-view-title">Asset</h2>
+        <button id="asset-view-close" class="quiet" type="button" aria-label="Close asset">Close</button>
+      </div>
+      <div id="asset-view-body" class="asset-dialog-body"></div>
+    </dialog>
     <dialog id="settings" class="sheet" aria-labelledby="settings-title">
       <h2 id="settings-title">Settings</h2>
       <div class="tabs" role="tablist" aria-label="Settings sections">
@@ -120,8 +165,20 @@
         </section>
         <section class="block" aria-labelledby="model-list-title">
           <h3 id="model-list-title">Available models</h3>
-          <p id="model-list-help" class="muted">Pick one, then load it. Each downloads once and stays on this computer.</p>
+          <p id="model-list-help" class="muted">Pick one, then load it. The llama.cpp models download once and stay on this computer; Ollama models are served by Ollama.</p>
           <div id="model-list" class="choices" role="radiogroup" aria-labelledby="model-list-title" aria-describedby="model-list-help"></div>
+        </section>
+        <section class="block" aria-labelledby="ollama-title">
+          <h3 id="ollama-title">Ollama</h3>
+          <p id="ollama-help" class="muted">Models set up in Ollama on this computer are listed above. Ollama Cloud models need an API key from ollama.com.</p>
+          <label for="ollama-key">Ollama Cloud API key</label>
+          <p id="ollama-key-help" class="muted">Saved in the app's settings file with owner-only permissions. Leave the box empty and save to clear it.</p>
+          <div class="row">
+            <input id="ollama-key" class="field" type="password" autocomplete="off" spellcheck="false" aria-describedby="ollama-key-help" placeholder="Paste an API key from ollama.com" />
+            <button id="ollama-key-save">Save key</button>
+            <button id="ollama-refresh">Refresh list</button>
+          </div>
+          <p id="ollama-line" class="muted" role="status"></p>
         </section>
       </div>
       <div id="spanel-updates" class="tab-panel" role="tabpanel" aria-labelledby="stab-updates" hidden>

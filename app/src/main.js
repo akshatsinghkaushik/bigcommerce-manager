@@ -51,17 +51,55 @@ const CATALOG = [
   { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', bytes: 5680522464, licence: 'Apache 2.0', note: 'A local model.', present: false, sizeBytes: 0 },
 ];
 
+const OLLAMA_LOCAL = [
+  { id: 'qwen3:4b', name: 'qwen3:4b', bytes: 2620000000, parameterSize: '4.0B', quantization: 'Q4_K_M', tools: true },
+  { id: 'qwen2.5vl:7b', name: 'qwen2.5vl:7b', bytes: 5969245856, parameterSize: '8.3B', quantization: 'Q4_K_M', tools: false },
+];
+const OLLAMA_CLOUD = [
+  { id: 'deepseek-v4.1-flash:1214', name: 'deepseek-v4.1-flash:1214', tools: true },
+  { id: 'glm-5.4', name: 'glm-5.4', tools: true },
+];
+const mockOllama = () => ({
+  local: {
+    reachable: !mock.models.localDown,
+    base: 'http://127.0.0.1:11434',
+    models: mock.models.localDown ? [] : OLLAMA_LOCAL,
+    error: mock.models.localDown ? 'Ollama is not answering at http://127.0.0.1:11434' : null,
+  },
+  cloud: {
+    reachable: Boolean(mock.models.key) && !mock.models.cloudDown,
+    base: 'https://ollama.com/v1',
+    keySet: Boolean(mock.models.key),
+    models: mock.models.key && !mock.models.cloudDown ? OLLAMA_CLOUD : [],
+    error: !mock.models.key ? 'Add an Ollama Cloud API key' : mock.models.cloudDown ? 'Ollama Cloud did not answer' : null,
+  },
+});
+const mockActiveModel = () => {
+  const id = mock.models.active || 'qwen2.5-7b-instruct';
+  const ollama = mockOllama();
+  const local = id.startsWith('ollama-local:') ? ollama.local.models.find((m) => `ollama-local:${m.id}` === id) : null;
+  if (local) {
+    return { ...local, id, provider: 'ollama-local', providerLabel: 'Ollama on this computer', sizeBytes: local.bytes, licence: '', note: 'Served by Ollama on this computer.', present: true, reachable: ollama.local.reachable, error: ollama.local.error };
+  }
+  const cloud = id.startsWith('ollama-cloud:') ? { id: id.slice('ollama-cloud:'.length), name: id.slice('ollama-cloud:'.length), tools: true } : null;
+  if (cloud) {
+    return { ...cloud, id, provider: 'ollama-cloud', providerLabel: 'Ollama Cloud', bytes: 0, sizeBytes: 0, parameterSize: '', quantization: '', licence: '', note: 'Served by Ollama Cloud.', present: true, reachable: ollama.cloud.reachable, error: ollama.cloud.error };
+  }
+  const entry = CATALOG.find((m) => m.id === id) || CATALOG[0];
+  return { ...entry, provider: 'llama.cpp', providerLabel: 'llama.cpp on this computer', tools: true, present: mock.models[entry.id] ?? entry.present, sizeBytes: (mock.models[entry.id] ?? entry.present) ? entry.bytes : 0 };
+};
 const mockStatus = () => {
-  const active = CATALOG.find((m) => m.id === (mock.models.active || 'qwen2.5-7b-instruct'));
+  const active = mockActiveModel();
   return {
     active,
-    catalog: CATALOG.map((m) => ({ ...m, present: mock.models[m.id] ?? m.present })),
+    catalog: CATALOG.map((m) => ({ ...m, provider: 'llama.cpp', providerLabel: 'llama.cpp on this computer', tools: true, present: mock.models[m.id] ?? m.present })),
     serverInstalled: true,
     serverPath: '/Users/you/Library/Application Support/bigcommerce-manager/llama.cpp/llama-server',
     running: Boolean(mock.models.running),
     reachable: Boolean(mock.models.running),
     endpoint: 'http://127.0.0.1:8081/v1',
     log: mock.serverLog,
+    ollama: mockOllama(),
   };
 };
 
@@ -72,6 +110,65 @@ const mockLive = () => ({
   steps: mockLines(),
   counts: { events: mockLines().length, failed: 0 },
 });
+
+const mockMarkdown = `# Run 2026-12-17-182600-run
+
+- store: https://store-g2h5i5tjyh.mybigcommerce.com
+- started: 2026-12-17T18:26:00Z
+- outcome: 5 steps, 1 failed
+
+## Steps
+
+| # | at | action | page | summary |
+|---|---|---|---|---|
+| 1 | 18:26:00Z | goto | products | went to products |
+| 2 | 18:26:04Z | type | products | typed into "Filter by Keyword" |
+| 3 | 18:26:09Z | query | products | 2 rows for table tbody tr |
+| 5 | 18:26:20Z | wait | products | timeout |
+
+## Network
+
+\`\`\`
+GET /manage/products 200 575ms
+GET /manage/microapps/ng-products 200 500ms
+\`\`\`
+`;
+const mockReportHtml = 'data:text/html,' + encodeURIComponent(`<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#121118;color:#edeff3;font:14px/1.5 system-ui;padding:20px}h1{font-size:17px;margin:0 0 4px}p.sub{color:#b1b8c5;margin:0 0 16px;font-size:12px}.stats{display:flex;gap:18px;list-style:none;padding:0;margin:0 0 16px}.stats b{display:block;font-size:20px}.stats span{font-size:11px;color:#b1b8c5}section{background:#191822;border:1px solid #2b2a37;border-radius:10px;padding:12px;margin-bottom:8px}section b{font-size:13px}section small{display:block;color:#b1b8c5;margin-top:2px}.bad{color:#ff8a80}h2{font-size:13px;margin:16px 0 8px}</style></head><body><h1>Control panel run</h1><p class="sub">store-g2h5i5tjyh.mybigcommerce.com, started 2026-12-17T18:26:00Z</p><ul class="stats"><li><b>5</b><span>steps</span></li><li><b>4</b><span>changes</span></li><li><b class="bad">1</b><span>failed</span></li></ul><h2>Timeline</h2><section><b>goto</b><small>went to products</small></section><section><b>type</b><small>typed into "Filter by Keyword"</small></section><section><b>query</b><small>2 rows for table tbody tr</small></section><section class="bad"><b>wait</b><small>timeout: "Saved" did not appear</small></section></body></html>`);
+const mockArtifacts = () => {
+  const steps = mockLines().map((line, index) => ({
+    ...line,
+    ms: line.tool === 'goto' ? 3753 : 700,
+    section: 'products',
+    screenshot: index === 0 ? 'mock-frame.jpg' : undefined,
+    network: line.tool === 'goto' ? [{ kind: 'Document', method: 'GET', path: '/manage/products', status: 200, ms: 575 }] : [],
+  }));
+  return {
+    dir: mockLive().dir,
+    name: mockLive().run,
+    base: '',
+    report: mockReportHtml,
+    reportHtml: '/run/report.html',
+    reportMd: '/run/report.md',
+    markdown: mockMarkdown,
+    video: null,
+    videoRel: null,
+    session: { label: 'run', startedAt: '2026-12-17T18:26:00Z' },
+    files: [
+      { name: 'report.html', bytes: 5132, kind: 'report' },
+      { name: 'report.md', bytes: 3523, kind: 'report' },
+      { name: 'audit.jsonl', bytes: 1720, kind: 'log' },
+      { name: 'session.json', bytes: 64, kind: 'log' },
+      { name: 'mock-frame.jpg', bytes: 30218, kind: 'image' },
+    ],
+    steps,
+  };
+};
+const mockRunText = (name) => {
+  if (name === 'report.md') return mockMarkdown;
+  if (name === 'audit.jsonl') return mockLines().map((line) => JSON.stringify(line)).join('\n');
+  if (name === 'session.json') return JSON.stringify({ label: 'run', startedAt: '2026-12-17T18:26:00Z' }, null, 2);
+  return `${name}: sample run file`;
+};
 
 const mockInvoke = async (name, args = {}) => {
   if (name === 'boot') {
@@ -126,7 +223,8 @@ const mockInvoke = async (name, args = {}) => {
     mock.extra.push(call);
     return { ok: call.ok, text: JSON.stringify({ error: call.error, summary: call.summary }) };
   }
-  if (name === 'artifacts') return { dir: mockLive().dir, reportHtml: '/run/report.html', reportMd: '/run/report.md', video: '/run/video.mp4' };
+  if (name === 'artifacts') return mockArtifacts();
+  if (name === 'run_text') return mockRunText(args.name);
   if (name === 'model_status_command') return mockStatus();
   if (name === 'agent_message') {
     const chat = mockChats.find((c) => c.id === mockActive);
@@ -189,8 +287,16 @@ const mockInvoke = async (name, args = {}) => {
     mock.models.running = false;
     return mockStatus();
   }
+  if (name === 'ollama_set_key') {
+    mock.models.key = String(args.key || '').trim();
+    return mockStatus();
+  }
+  if (name === 'ollama_refresh') return mockStatus();
   if (name === 'model_start') {
-    const entry = CATALOG.find((m) => m.id === (mock.models.active || 'qwen2.5-7b-instruct'));
+    const entry = mockActiveModel();
+    if (entry.provider !== 'llama.cpp') {
+      return { ok: Boolean(entry.reachable) && entry.tools !== false, message: entry.tools === false ? `${entry.name} does not support tools` : 'Served by Ollama; nothing to load', status: mockStatus() };
+    }
     const id = mock.ops.length + 1;
     mock.ops.push({ id, kind: 'model', title: `Load ${entry.name}`, state: 'running', seen: 0, total: null, lines: [], started: 1, finished: null, message: null });
     setTimeout(() => {
@@ -259,7 +365,7 @@ const button = (label, cls, onClick) => {
   return node;
 };
 
-const state = { busy: false, ops: new Map(), serverLog: [], model: null, run: null, store: null, signedIn: false };
+const state = { busy: false, ops: new Map(), serverLog: [], model: null, run: null, store: null, signedIn: false, artifacts: null };
 
 const audit = new Audit({
   invoke,
@@ -301,16 +407,309 @@ function report(error, what) {
 
 // ---------------------------------------------------------------- actions
 
-function renderArtifacts(artifacts) {
-  const bar = $('artifacts');
-  bar.replaceChildren();
-  const items = [['Open report', artifacts.reportHtml], ['Open report as markdown', artifacts.reportMd], ['Open video', artifacts.video], ['Open run folder', artifacts.dir]];
-  for (const [label, path] of items) {
-    if (!path) continue;
-    const link = button(label, 'link', () => invoke('open_path', { path }).catch((error) => report(error, label)));
-    bar.append(link);
+function assetUrl(name) {
+  if (!name) return '';
+  if (/^(data:|blob:|https?:|\/)/.test(name)) return name;
+  const base = state.artifacts?.base || '';
+  return base + name.split('/').map(encodeURIComponent).join('/');
+}
+
+const atTime = (iso) => {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? text(iso) : date.toLocaleTimeString([], { hour12: false });
+};
+
+const fileKind = (name) => {
+  const lower = name.toLowerCase();
+  if (/\.(mp4|webm|mov)$/.test(lower)) return 'video';
+  if (/\.(png|jpe?g|gif|webp|svg)$/.test(lower)) return 'image';
+  if (lower.endsWith('report.html') || lower.endsWith('report.md')) return 'report';
+  if (/\.(jsonl|json|log|txt)$/.test(lower)) return 'log';
+  if (lower.endsWith('.html')) return 'page';
+  return 'file';
+};
+
+const fileSize = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : bytes >= 1024 ? `${Math.round(bytes / 1024)} KB` : `${bytes} B`);
+const duration = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms || 0}ms`);
+
+function inlineMarkdown(parent, line) {
+  const tokens = line.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)]+\))/g);
+  for (const token of tokens) {
+    if (!token) continue;
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parent.append(el('strong', '', token.slice(2, -2)));
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      parent.append(el('code', '', token.slice(1, -1)));
+    } else if (token.startsWith('[') && token.includes('](')) {
+      const label = token.slice(1, token.indexOf(']('));
+      const href = token.slice(token.indexOf('](') + 2, -1);
+      if (/^https?:\/\//.test(href)) {
+        const link = el('a', '', label);
+        link.href = href;
+        link.target = '_blank';
+        link.rel = 'noreferrer';
+        parent.append(link);
+      } else {
+        parent.append(document.createTextNode(label));
+      }
+    } else {
+      parent.append(document.createTextNode(token));
+    }
   }
 }
+
+function renderMarkdownInto(container, markdown) {
+  container.replaceChildren();
+  const lines = text(markdown).split('\n');
+  let index = 0;
+  const cells = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+  while (index < lines.length) {
+    const line = lines[index];
+    if (line.startsWith('```')) {
+      const code = [];
+      index += 1;
+      while (index < lines.length && !lines[index].startsWith('```')) code.push(lines[index++]);
+      index += 1;
+      const pre = el('pre');
+      pre.append(el('code', '', code.join('\n')));
+      container.append(pre);
+      continue;
+    }
+    const heading = line.match(/^(#{1,3})\s+(.*)$/);
+    if (heading) {
+      const h = el(`h${heading[1].length}`);
+      inlineMarkdown(h, heading[2]);
+      container.append(h);
+      index += 1;
+      continue;
+    }
+    if (line.startsWith('|') && lines[index + 1]?.match(/^\|\s*-/)) {
+      const table = el('table');
+      const thead = el('thead');
+      const headRow = el('tr');
+      for (const cell of cells(line)) headRow.append(el('th', '', cell));
+      thead.append(headRow);
+      table.append(thead);
+      const body = el('tbody');
+      index += 2;
+      while (index < lines.length && lines[index].startsWith('|')) {
+        const row = el('tr');
+        for (const cell of cells(lines[index])) {
+          const td = el('td');
+          inlineMarkdown(td, cell);
+          row.append(td);
+        }
+        body.append(row);
+        index += 1;
+      }
+      table.append(body);
+      container.append(table);
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
+      const ordered = /^\s*\d+\./.test(line);
+      const list = el(ordered ? 'ol' : 'ul');
+      while (index < lines.length && (/^\s*[-*]\s+/.test(lines[index]) || /^\s*\d+\.\s+/.test(lines[index]))) {
+        const item = el('li');
+        inlineMarkdown(item, lines[index].replace(/^\s*(?:[-*]|\d+\.)\s+/, ''));
+        list.append(item);
+        index += 1;
+      }
+      container.append(list);
+      continue;
+    }
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+    const paragraph = el('p');
+    const chunk = [];
+    while (index < lines.length && lines[index].trim() && !/^(#{1,3}\s|```|\s*[-*]\s|\|)/.test(lines[index])) {
+      chunk.push(lines[index++]);
+    }
+    if (!chunk.length) chunk.push(lines[index++]);
+    inlineMarkdown(paragraph, chunk.join(' '));
+    container.append(paragraph);
+  }
+}
+
+let reportMode = 'html';
+
+async function refreshArtifacts() {
+  try {
+    renderArtifacts(await invoke('artifacts'));
+  } catch (error) {
+    console.error(error);
+  }
+}
+
+function renderArtifacts(artifacts) {
+  state.artifacts = artifacts || {};
+  renderViewPanel();
+}
+
+function runCard(step) {
+  const bad = step.ok === false || Boolean(step.error);
+  const card = el('article', `run-card${bad ? ' bad' : ''}`);
+  const head = el('div', 'run-card-head');
+  head.append(el('span', 'run-seq', `#${step.seq ?? '-'}`));
+  head.append(el('span', 'run-tool', step.tool || 'action'));
+  head.append(el('span', 'run-time', atTime(step.at)));
+  card.append(head);
+  card.append(el('div', 'run-summary', step.error || step.summary || step.label || ''));
+  const meta = [];
+  if (step.section) meta.push(step.section);
+  if (step.ms != null) meta.push(duration(step.ms));
+  if (step.undo) meta.push(`can put back (${step.undo.kind})`);
+  if (Array.isArray(step.network) && step.network.length) meta.push(`${step.network.length} request${step.network.length === 1 ? '' : 's'}`);
+  if (meta.length) card.append(el('div', 'run-meta', meta.join('  |  ')));
+  if (step.screenshot) {
+    const shot = button('', 'run-shot', () => openAsset({ name: step.screenshot, kind: 'image' }));
+    shot.setAttribute('aria-label', `View the screenshot after action ${step.seq}`);
+    const img = el('img');
+    img.src = assetUrl(step.screenshot);
+    img.alt = '';
+    img.loading = 'lazy';
+    shot.append(img);
+    card.append(shot);
+  }
+  if (step.args && Object.keys(step.args).length) {
+    const details = el('details');
+    details.append(el('summary', '', 'Arguments'));
+    details.append(el('pre', '', JSON.stringify(step.args, null, 2)));
+    card.append(details);
+  }
+  if (Array.isArray(step.network) && step.network.length) {
+    const details = el('details');
+    details.append(el('summary', '', `Network (${step.network.length})`));
+    details.append(el('pre', '', step.network.map((n) => `${n.method || 'GET'} ${n.path || ''} ${n.status ?? ''} ${n.ms != null ? `${n.ms}ms` : ''}`.trim()).join('\n')));
+    card.append(details);
+  }
+  return card;
+}
+
+function assetCard(file) {
+  const card = el('button', 'asset-card');
+  card.type = 'button';
+  card.title = file.name;
+  const thumb = el('div', 'asset-thumb');
+  if (file.kind === 'image') {
+    const img = el('img');
+    img.src = assetUrl(file.name);
+    img.alt = '';
+    img.loading = 'lazy';
+    thumb.append(img);
+  } else if (file.kind === 'video') {
+    thumb.append(el('span', 'asset-kind', 'Play video'));
+  } else {
+    thumb.append(el('span', 'asset-kind', file.kind));
+  }
+  card.append(thumb);
+  card.append(el('span', 'asset-name', file.name));
+  card.append(el('span', 'asset-meta', `${file.kind}, ${fileSize(file.bytes)}`));
+  card.onclick = () => {
+    if (file.name.endsWith('report.html')) {
+      reportMode = 'html';
+      showView('view-tab-report');
+    } else if (file.name.endsWith('report.md')) {
+      reportMode = 'md';
+      showView('view-tab-report');
+    } else {
+      openAsset(file);
+    }
+  };
+  return card;
+}
+
+async function openAsset(file) {
+  const name = typeof file === 'string' ? file : file.name;
+  const kind = typeof file === 'string' ? fileKind(name) : file.kind || fileKind(name);
+  $('asset-view-title').textContent = name;
+  const body = $('asset-view-body');
+  body.replaceChildren();
+  if (kind === 'image') {
+    const img = el('img');
+    img.src = assetUrl(name);
+    img.alt = name;
+    body.append(img);
+  } else if (kind === 'video') {
+    const video = el('video');
+    video.controls = true;
+    video.src = assetUrl(name);
+    body.append(video);
+  } else {
+    body.append(el('p', 'muted', 'Reading...'));
+    try {
+      const raw = await invoke('run_text', { name });
+      const clipped = raw.length > 200000 ? `${raw.slice(0, 200000)}\n... (truncated)` : raw;
+      body.replaceChildren(el('pre', '', clipped));
+    } catch (error) {
+      body.replaceChildren(el('p', 'empty', text(error)));
+    }
+  }
+  $('asset-view').showModal();
+}
+
+function renderViewPanel() {
+  const artifacts = state.artifacts || {};
+  // Report
+  const report = artifacts.report || null;
+  const markdown = artifacts.markdown || '';
+  const showMd = reportMode === 'md' || (!report && Boolean(markdown));
+  $('report-html-btn').disabled = !report;
+  $('report-md-btn').disabled = !markdown;
+  $('report-html-btn').setAttribute('aria-pressed', String(!showMd));
+  $('report-md-btn').setAttribute('aria-pressed', String(showMd));
+  $('report-open-btn').hidden = !artifacts.reportHtml || !report || /^(data:|blob:)/.test(report);
+  $('report-open-btn').onclick = () => invoke('open_path', { path: artifacts.reportHtml }).catch((error) => report(error, 'Opening the report'));
+  const hasReport = Boolean(report || markdown);
+  $('report-empty').hidden = hasReport;
+  $('report-frame').hidden = !hasReport || showMd;
+  $('report-md').hidden = !hasReport || !showMd;
+  if (hasReport) {
+    if (showMd) {
+      renderMarkdownInto($('report-md'), markdown || '_No markdown report for this run._');
+    } else {
+      const src = assetUrl(report);
+      if ($('report-frame').getAttribute('src') !== src) $('report-frame').src = src;
+    }
+  }
+
+  // Video
+  const videoSrc = artifacts.videoRel ? assetUrl(artifacts.videoRel) : null;
+  $('video-wrap').hidden = !videoSrc;
+  $('video-empty').hidden = Boolean(videoSrc);
+  const video = $('run-video');
+  if (videoSrc) {
+    if (video.getAttribute('src') !== videoSrc) video.src = videoSrc;
+  } else if (video.getAttribute('src')) {
+    video.removeAttribute('src');
+    video.load();
+  }
+
+  // Run log
+  const steps = artifacts.steps || [];
+  $('run-log').replaceChildren(...steps.map(runCard));
+  $('run-log-empty').hidden = steps.length > 0;
+
+  // Assets
+  const files = artifacts.files || [];
+  $('assets-summary').textContent = files.length
+    ? `${files.length} file${files.length === 1 ? '' : 's'}, ${fileSize(files.reduce((sum, f) => sum + (f.bytes || 0), 0))}`
+    : '';
+  $('open-folder').disabled = !artifacts.dir;
+  $('open-folder').onclick = () => artifacts.dir && invoke('open_path', { path: artifacts.dir }).catch((error) => report(error, 'Opening the run folder'));
+  $('asset-grid').replaceChildren(...files.map(assetCard));
+  $('assets-empty').hidden = files.length > 0;
+}
+
+let currentView = 'view-tab-live';
+const showView = wireTabs(['view-tab-live', 'view-tab-report', 'view-tab-video', 'view-tab-log', 'view-tab-assets'].map((id) => $(id)), (id) => {
+  currentView = id;
+  if (id !== 'view-tab-video') $('run-video').pause?.();
+  if (id === 'view-tab-live') return;
+  refreshArtifacts();
+});
 
 function renderLive(live) {
   if (!live) return;
@@ -321,7 +720,7 @@ function renderLive(live) {
   }
   if (live.dir && live.dir !== state.run) {
     state.run = live.dir;
-    invoke('artifacts').then(renderArtifacts).catch(() => {});
+    refreshArtifacts();
   }
 }
 
@@ -436,6 +835,7 @@ async function send(event) {
     say('agent', result.reply || '(no reply)');
     $('chat-summary').textContent = result.summary || '';
     renderLive(result.live);
+    await refreshArtifacts();
   } catch (error) {
     audit.failTurn(block, text(error));
     say('agent', `That failed: ${text(error).replace('start it from the model panel', 'load it from Settings')}`, 'error');
@@ -649,17 +1049,31 @@ wireTabs([$('tab-chats'), $('tab-actions')]);
 
 const modelState = (status) => {
   const name = status.active?.name || 'No model';
-  if (!status.active?.present) return { key: 'missing', label: 'not downloaded', name };
-  if (runningOp('model', `Load ${name}`)) return { key: 'loading', label: 'loading', name };
-  if (status.running) return { key: 'loaded', label: 'loaded', name };
-  if (status.reachable) return { key: 'external', label: 'served by another program', name };
-  return { key: 'off', label: 'not loaded', name };
+  const provider = status.active?.provider || 'llama.cpp';
+  const ollama = status.ollama || {};
+  if (provider === 'ollama-local') {
+    const local = ollama.local || {};
+    if (!local.reachable) return { key: 'off', label: 'Ollama not running', name, provider };
+    if (status.active?.tools === false) return { key: 'warn', label: 'no tool support', name, provider };
+    return { key: 'loaded', label: 'loaded', name, provider };
+  }
+  if (provider === 'ollama-cloud') {
+    const cloud = ollama.cloud || {};
+    if (!cloud.keySet) return { key: 'missing', label: 'needs key', name, provider };
+    if (!cloud.reachable) return { key: 'off', label: 'not reachable', name, provider };
+    return { key: 'loaded', label: 'loaded', name, provider };
+  }
+  if (!status.active?.present) return { key: 'missing', label: 'not downloaded', name, provider };
+  if (runningOp('model', `Load ${name}`)) return { key: 'loading', label: 'loading', name, provider };
+  if (status.running) return { key: 'loaded', label: 'loaded', name, provider };
+  if (status.reachable) return { key: 'external', label: 'served by another program', name, provider };
+  return { key: 'off', label: 'not loaded', name, provider };
 };
 
 function renderModelChip(model) {
   const chip = $('model-chip');
   chip.textContent = `${model.name}, ${model.label}`;
-  chip.className = `status ${model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' ? 'warn' : 'ready'}`;
+  chip.className = `status ${model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' || model.key === 'warn' ? 'warn' : 'ready'}`;
 }
 
 function renderNotice(model) {
@@ -676,6 +1090,25 @@ function renderNotice(model) {
   notice.hidden = model.key === 'loaded' || model.key === 'external' || model.key === 'loading';
   if (notice.hidden) return;
   const entry = state.model?.active;
+  const ollama = state.model?.ollama || {};
+  if (model.provider === 'ollama-local') {
+    const local = ollama.local || {};
+    if (!local.reachable) {
+      notice.append(el('span', '', `${model.name} is served by Ollama, and Ollama is not answering at ${local.base}. Start Ollama, or pick another model.`));
+    } else {
+      notice.append(el('span', '', `${model.name} does not support tools, so it cannot run the agent. Pick a model that supports tools.`));
+    }
+    notice.append(button('Open settings', '', () => openSettings('stab-model')));
+    return;
+  }
+  if (model.provider === 'ollama-cloud') {
+    const cloud = ollama.cloud || {};
+    notice.append(el('span', '', cloud.keySet
+      ? `Ollama Cloud is not answering${cloud.error ? `: ${cloud.error}` : ''}. Check the API key and your connection.`
+      : 'Ollama Cloud needs an API key. Add one in Settings.'));
+    notice.append(button('Open settings', '', () => openSettings('stab-model')));
+    return;
+  }
   notice.append(el('span', '', model.key === 'missing' ? `${model.name} is not downloaded yet. The chat cannot answer until a model is loaded.` : `${model.name} is ${model.label}. The chat cannot answer until it is loaded.`));
   if (model.key === 'off' && entry?.present) {
     notice.append(button('Load model', 'primary', async () => {
@@ -696,82 +1129,47 @@ function fact(label, value, cls = '') {
   return [term, desc];
 }
 
-function renderModelPanel(status) {
-  const model = modelState(status);
-  const entry = status.active;
-  const facts = $('model-current');
-  facts.replaceChildren();
-  if (entry) {
-    facts.append(...fact('Model', entry.name));
-    facts.append(...fact('State', model.label, model.key === 'loaded' ? 'good' : model.key === 'missing' ? 'bad' : 'warn'));
-    facts.append(...fact('Download size', gb(entry.bytes)));
-    facts.append(...fact('On disk', entry.sizeBytes ? gb(entry.sizeBytes) : 'Not downloaded'));
-    facts.append(...fact('Licence', entry.licence));
+function choiceRow(choice, entry, model, status) {
+  const ollama = choice.provider !== 'llama.cpp';
+  const disabled = ollama && choice.tools === false;
+  const row = el('div', `choice${choice.id === entry?.id ? ' current' : ''}${disabled ? ' disabled' : ''}`);
+  const radio = el('input');
+  radio.type = 'radio';
+  radio.name = 'model';
+  radio.id = `model-${choice.id}`;
+  radio.value = choice.id;
+  radio.checked = choice.id === entry?.id;
+  radio.disabled = disabled;
+  radio.onchange = async () => {
+    try {
+      renderModelPanel(await invoke('model_select', { id: choice.id }));
+      await refreshModel();
+    } catch (error) {
+      report(error, 'Choosing the model');
+    }
+  };
+  row.append(radio);
+  const main = el('div');
+  main.append(el('label', 'choice-name', choice.name));
+  main.lastChild.htmlFor = radio.id;
+  const tags = el('div', 'choice-tags');
+  if (ollama) {
+    if (choice.bytes) tags.append(el('span', 'tag', gb(choice.bytes)));
+    if (choice.parameterSize) tags.append(el('span', 'tag', choice.parameterSize));
+    tags.append(el('span', `tag${choice.tools === false ? '' : ' ok'}`, choice.tools === false ? 'no tool support' : 'tools'));
   } else {
-    facts.append(...fact('Model', 'None selected', 'bad'));
-  }
-  facts.append(...fact('Server', status.serverInstalled ? status.serverPath : 'Not installed. Install it below.', status.serverInstalled ? '' : 'bad'));
-
-  const actions = $('model-current-actions');
-  actions.replaceChildren();
-  if (!status.serverInstalled) {
-    actions.append(button('Install model server', 'primary', () => installDep('llama-server')));
-  } else if (entry?.present && model.key !== 'loading' && !status.running) {
-    const load = button('Load model', 'primary', async () => {
-      load.disabled = true;
-      try {
-        await invoke('model_start');
-        await refreshModel();
-      } catch (error) {
-        report(error, 'Loading the model');
-      }
-    });
-    actions.append(load);
-  }
-  if (status.running) {
-    actions.append(button('Stop model', 'danger', async () => {
-      try {
-        renderModelPanel(await invoke('model_stop'));
-      } catch (error) {
-        report(error, 'Stopping the model');
-      }
-    }));
-  }
-  $('model-load-note').textContent = status.reachable && !status.running
-    ? 'Another program is already answering on this port. The chat uses it, so this app cannot say which file it serves.'
-    : 'Loading takes up to a minute for a large file. Progress is in Operations.';
-
-  const list = $('model-list');
-  list.replaceChildren();
-  for (const choice of status.catalog) {
-    const row = el('div', `choice${choice.id === entry?.id ? ' current' : ''}`);
-    const radio = el('input');
-    radio.type = 'radio';
-    radio.name = 'model';
-    radio.id = `model-${choice.id}`;
-    radio.value = choice.id;
-    radio.checked = choice.id === entry?.id;
-    radio.onchange = async () => {
-      try {
-        renderModelPanel(await invoke('model_select', { id: choice.id }));
-        await refreshModel();
-      } catch (error) {
-        report(error, 'Choosing the model');
-      }
-    };
-    row.append(radio);
-    const main = el('div');
-    main.append(el('label', 'choice-name', choice.name));
-    main.lastChild.htmlFor = radio.id;
-    const tags = el('div', 'choice-tags');
     tags.append(el('span', 'tag', gb(choice.bytes)));
     tags.append(el('span', 'tag', choice.licence));
-    main.append(tags);
-    row.append(main);
+  }
+  main.append(tags);
+  row.append(main);
 
+  const action = el('div', 'choice-action');
+  if (ollama) {
+    // Ollama serves its models directly; there is nothing to download or load.
+  } else {
     const title = `Download ${choice.name}`;
     const download = runningOp('download', title);
-    const action = el('div', 'choice-action');
     if (!choice.present) {
       const start = button(download ? `Downloading ${download.total ? `${Math.round((download.seen / download.total) * 100)}%` : ''}`.trim() : 'Download', download ? '' : 'primary', async () => {
         try {
@@ -793,10 +1191,100 @@ function renderModelPanel(status) {
         }
       }));
     }
-    row.append(action);
-    row.append(el('p', 'choice-note', choice.note));
-    list.append(row);
   }
+  row.append(action);
+  row.append(el('p', 'choice-note', choice.note || ''));
+  return row;
+}
+
+function renderModelPanel(status) {
+  const model = modelState(status);
+  const entry = status.active;
+  const provider = entry?.provider || 'llama.cpp';
+  const ollama = status.ollama || {};
+  const side = provider === 'ollama-local' ? ollama.local : provider === 'ollama-cloud' ? ollama.cloud : null;
+  const facts = $('model-current');
+  facts.replaceChildren();
+  if (entry) {
+    facts.append(...fact('Model', entry.name));
+    if (provider === 'llama.cpp') {
+      facts.append(...fact('State', model.label, model.key === 'loaded' ? 'good' : model.key === 'missing' ? 'bad' : 'warn'));
+      facts.append(...fact('Download size', gb(entry.bytes)));
+      facts.append(...fact('On disk', entry.sizeBytes ? gb(entry.sizeBytes) : 'Not downloaded'));
+      facts.append(...fact('Licence', entry.licence));
+    } else {
+      facts.append(...fact('Provider', entry.providerLabel));
+      facts.append(...fact('State', model.label, model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' ? 'bad' : 'warn'));
+      facts.append(...fact('Size', entry.bytes ? gb(entry.bytes) : 'Not reported'));
+      if (entry.parameterSize || entry.quantization) facts.append(...fact('Details', [entry.parameterSize, entry.quantization].filter(Boolean).join(' ')));
+      facts.append(...fact('Tools', entry.tools === false ? 'Not supported' : 'Supported', entry.tools === false ? 'bad' : 'good'));
+    }
+  } else {
+    facts.append(...fact('Model', 'None selected', 'bad'));
+  }
+  if (provider === 'llama.cpp') {
+    facts.append(...fact('Server', status.serverInstalled ? status.serverPath : 'Not installed. Install it below.', status.serverInstalled ? '' : 'bad'));
+  } else if (side) {
+    facts.append(...fact('Server', `${side.base}${side.reachable ? '' : ' (not answering)'}`, side.reachable ? '' : 'bad'));
+  }
+
+  const actions = $('model-current-actions');
+  actions.replaceChildren();
+  if (provider === 'llama.cpp') {
+    if (!status.serverInstalled) {
+      actions.append(button('Install model server', 'primary', () => installDep('llama-server')));
+    } else if (entry?.present && model.key !== 'loading' && !status.running) {
+      const load = button('Load model', 'primary', async () => {
+        load.disabled = true;
+        try {
+          await invoke('model_start');
+          await refreshModel();
+        } catch (error) {
+          report(error, 'Loading the model');
+        }
+      });
+      actions.append(load);
+    }
+    if (status.running) {
+      actions.append(button('Stop model', 'danger', async () => {
+        try {
+          renderModelPanel(await invoke('model_stop'));
+        } catch (error) {
+          report(error, 'Stopping the model');
+        }
+      }));
+    }
+  }
+  if (provider === 'llama.cpp') {
+    $('model-load-note').textContent = status.reachable && !status.running
+      ? 'Another program is already answering on this port. The chat uses it, so this app cannot say which file it serves.'
+      : 'Loading takes up to a minute for a large file. Progress is in Notifications.';
+  } else {
+    $('model-load-note').textContent = side?.reachable
+      ? 'Ollama serves this model directly. Nothing is downloaded or loaded by the app.'
+      : side?.error || '';
+  }
+
+  const list = $('model-list');
+  list.replaceChildren();
+  for (const choice of status.catalog) list.append(choiceRow(choice, entry, model, status));
+  const local = ollama.local || {};
+  list.append(el('h4', 'choice-group', 'Ollama on this computer'));
+  if (!local.reachable && local.error) list.append(el('p', 'choice-note', local.error));
+  for (const choice of local.models || []) {
+    list.append(choiceRow({ ...choice, id: `ollama-local:${choice.id}`, provider: 'ollama-local', note: 'Served by Ollama on this computer.' }, entry, model, status));
+  }
+  const cloud = ollama.cloud || {};
+  list.append(el('h4', 'choice-group', 'Ollama Cloud'));
+  if (!cloud.keySet) list.append(el('p', 'choice-note', 'Save an API key below to list the Ollama Cloud models.'));
+  for (const choice of cloud.models || []) {
+    list.append(choiceRow({ ...choice, id: `ollama-cloud:${choice.id}`, provider: 'ollama-cloud', note: 'Served by Ollama Cloud.' }, entry, model, status));
+  }
+
+  $('ollama-line').textContent = [
+    local.reachable ? `Ollama on this computer answers at ${local.base}.` : local.error || `Ollama is not answering at ${local.base}.`,
+    cloud.keySet ? `Ollama Cloud key saved${cloud.error ? `: ${cloud.error}` : '.'}` : 'No Ollama Cloud key saved.',
+  ].join(' ');
 
   $('model-log').textContent = state.serverLog.join('\n') || 'No output yet. The server writes here when it loads a model.';
 }
@@ -1018,6 +1506,41 @@ $('store-input').addEventListener('keydown', (event) => {
 $('login-open').addEventListener('click', () => login('open'));
 $('login-done').addEventListener('click', () => login('done'));
 $('settings').addEventListener('close', () => settingsTrigger?.focus());
+$('ollama-key-save').addEventListener('click', async () => {
+  const input = $('ollama-key');
+  const key = input.value.trim();
+  try {
+    renderModelPanel(await invoke('ollama_set_key', { key }));
+    input.value = '';
+    $('ollama-line').textContent = key ? 'Ollama Cloud key saved.' : 'Ollama Cloud key cleared.';
+    await refreshModel();
+  } catch (error) {
+    report(error, 'Saving the Ollama key');
+  }
+});
+$('ollama-refresh').addEventListener('click', async () => {
+  try {
+    renderModelPanel(await invoke('ollama_refresh'));
+    await refreshModel();
+  } catch (error) {
+    report(error, 'Refreshing the model list');
+  }
+});
+$('report-html-btn').addEventListener('click', () => {
+  reportMode = 'html';
+  renderViewPanel();
+});
+$('report-md-btn').addEventListener('click', () => {
+  reportMode = 'md';
+  renderViewPanel();
+});
+$('asset-view-close').addEventListener('click', () => $('asset-view').close());
+$('asset-view').addEventListener('click', (event) => {
+  if (event.target === $('asset-view')) $('asset-view').close();
+});
+$('asset-view').addEventListener('close', () => {
+  $('asset-view-body').replaceChildren();
+});
 $('composer').addEventListener('submit', send);
 $('input').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !event.shiftKey) {
