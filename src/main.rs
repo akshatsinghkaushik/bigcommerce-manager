@@ -116,8 +116,10 @@ fn setup() -> Result<i32> {
     }
     println!("         sign in once:    bigcommerce-manager login open");
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "bigcommerce-manager".into());
+    // Serialize the path so Windows backslashes are valid JSON in the snippet.
+    let exe_json = serde_json::to_string(&exe).unwrap_or_else(|_| "\"bigcommerce-manager\"".to_string());
     println!(
-        "\nMCP config for Claude Code, Cursor or OpenCode:\n\n  \"bigcommerce-admin\": {{ \"command\": \"{exe}\" }}\n"
+        "\nMCP config for Claude Code, Cursor or OpenCode:\n\n  \"bigcommerce-admin\": {{ \"command\": {exe_json} }}\n"
     );
     Ok(if ready { 0 } else { 1 })
 }
@@ -149,6 +151,9 @@ fn install_ffmpeg() -> (bool, String) {
         let needs_root = !cfg!(any(target_os = "windows", target_os = "macos"));
         let status = if needs_root {
             std::process::Command::new("sudo").arg("-n").arg(tool).args(&args).status()
+        } else if tool == "scoop" {
+            // scoop is a script shim, not an executable; cmd resolves it.
+            std::process::Command::new("cmd").arg("/C").arg(tool).args(&args).status()
         } else {
             std::process::Command::new(tool).args(&args).status()
         };
@@ -160,11 +165,13 @@ fn install_ffmpeg() -> (bool, String) {
 }
 
 fn which(bin: &str) -> Option<String> {
-    let out = std::process::Command::new("which").arg(bin).output().ok()?;
+    // Windows has `where`, not `which`.
+    let finder = if cfg!(target_os = "windows") { "where" } else { "which" };
+    let out = std::process::Command::new(finder).arg(bin).output().ok()?;
     if !out.status.success() {
         return None;
     }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
     if path.is_empty() { None } else { Some(path) }
 }
 
@@ -172,17 +179,32 @@ fn cli(cmd: &str, rest: &[String]) -> Result<i32> {
     let (flags, positional) = parse_args(rest);
     if cmd == "config" {
         if let Some(store) = flags.get("store") {
-            config::save_store(store)?;
+            if store.trim().is_empty() {
+                return Err(error::AppError::new("bad_request", "--store needs a URL".to_string()));
+            }
+            config::save_store(store.trim())?;
         }
         if let Some(profile) = flags.get("profile") {
-            config::save_profile(profile)?;
+            if profile.trim().is_empty() {
+                return Err(error::AppError::new("bad_request", "--profile needs a directory".to_string()));
+            }
+            config::save_profile(profile.trim())?;
         }
         print(&config::load()?.to_json());
         return Ok(0);
     }
     let mut ops = AdminOps::new(config::load()?)?;
-    let flag = |k: &str| flags.get(k).map(String::as_str);
+    let flag = |k: &str| flags.get(k).map(String::as_str).filter(|s| !s.is_empty());
     let num = |k: &str| flags.get(k).and_then(|v| v.parse::<u64>().ok());
+    let ref_v: Option<Value> = match flags.get("ref") {
+        Some(v) if v.is_empty() => {
+            return Err(error::AppError::new("bad_request", "--ref needs an element number".to_string()));
+        }
+        Some(v) => Some(json!(v.parse::<u64>().map_err(|_| {
+            error::AppError::new("bad_request", format!("--ref must be a number from bc_page, got \"{v}\""))
+        })?)),
+        None => None,
+    };
     let value = match cmd {
         "login" => ops.login(positional.first().map(String::as_str).unwrap_or("status"))?,
         "status" => ops.status()?,
@@ -200,37 +222,61 @@ fn cli(cmd: &str, rest: &[String]) -> Result<i32> {
             return Ok(0);
         }
         "click" => {
-            let ref_v = flag("ref").map(|r| json!(r.parse::<u64>().unwrap_or(0)));
-            let text = flag("text").or_else(|| positional.first().map(String::as_str));
-            ops.click(ref_v.as_ref(), flag("selector"), text)?
+            // `click [ref]`: a bare number is a ref from the last page scan,
+            // anything else is visible text to click.
+            let mut ref_v = ref_v;
+            let mut text = flag("text").map(str::to_string);
+            if ref_v.is_none() && text.is_none() {
+                if let Some(p) = positional.first() {
+                    match p.parse::<u64>() {
+                        Ok(n) => ref_v = Some(json!(n)),
+                        Err(_) => text = Some(p.clone()),
+                    }
+                }
+            }
+            ops.click(ref_v.as_ref(), flag("selector"), text.as_deref())?
         }
-        "type" => ops.type_into(
-            flag("ref").map(|r| json!(r.parse::<u64>().unwrap_or(0))).as_ref(),
-            flag("selector"),
-            flag("text"),
-            positional.first().map(String::as_str).or(flag("value")).unwrap_or(""),
-            flags.contains_key("submit"),
-        )?,
-        "select" => ops.select(
-            flag("ref").map(|r| json!(r.parse::<u64>().unwrap_or(0))).as_ref(),
-            flag("selector"),
-            flag("text"),
-            positional.first().map(String::as_str).unwrap_or(""),
-        )?,
+        "type" => {
+            let text_arg = positional
+                .first()
+                .map(String::as_str)
+                .or(flags.get("value").map(String::as_str))
+                .ok_or_else(|| error::AppError::new("bad_request", "type needs a value; pass \"\" to clear the field".to_string()))?;
+            ops.type_into(
+                ref_v.as_ref(),
+                flag("selector"),
+                flag("text"),
+                text_arg,
+                flags.contains_key("submit"),
+            )?
+        }
+        "select" => {
+            let choice = positional
+                .first()
+                .map(String::as_str)
+                .ok_or_else(|| error::AppError::new("bad_request", "select needs an option value".to_string()))?;
+            ops.select(ref_v.as_ref(), flag("selector"), flag("text"), choice)?
+        }
         "check" => ops.check(
-            flag("ref").map(|r| json!(r.parse::<u64>().unwrap_or(0))).as_ref(),
+            ref_v.as_ref(),
             flag("selector"),
             flag("text"),
-            flags.get("checked").map(|v| v != "false" && v != "0"),
+            flags.get("checked").map(|v| v.is_empty() || (v != "false" && v != "0")),
         )?,
         "next" => ops.next_page(positional.first().map(String::as_str).unwrap_or("next"))?,
         "upload" => ops.upload(
-            flag("ref").map(|r| json!(r.parse::<u64>().unwrap_or(0))).as_ref(),
+            ref_v.as_ref(),
             flag("selector"),
             flag("text"),
             positional.first().map(String::as_str).unwrap_or(""),
         )?,
-        "key" => ops.key(positional.first().map(String::as_str).unwrap_or("Enter"))?,
+        "key" => {
+            let combo = positional
+                .first()
+                .map(String::as_str)
+                .ok_or_else(|| error::AppError::new("bad_request", "key needs a combination such as Enter or Meta+a".to_string()))?;
+            ops.key(combo)?
+        }
         "scroll" => ops.scroll(
             positional.first().map(String::as_str).unwrap_or("down"),
             num("amount").map(|n| n as i64),
@@ -352,6 +398,13 @@ fn crawl(ops: &mut AdminOps, out: Option<&str>) -> Result<Value> {
     // Leaf sections (Settings, B2B) hold their real pages inside the section
     // page itself, not in the side menu. Read one level down for those.
     deepen_leaf_sections(ops, &mut sections)?;
+
+    if sections.is_empty() {
+        return Err(error::AppError::new(
+            "crawl_empty",
+            "crawl found no sections; the profile may not be signed in. The navigation map was left unchanged.".to_string(),
+        ));
+    }
 
     let map = json!({
         "generatedAt": session::iso_now(),
@@ -522,12 +575,18 @@ fn ops_snapshot(ops: &mut AdminOps) -> Result<Vec<Value>> {
 }
 
 fn parse_args(rest: &[String]) -> (BTreeMap<String, String>, Vec<String>) {
+    const SWITCHES: [&str; 3] = ["submit", "retry", "update"];
     let mut flags = BTreeMap::new();
     let mut positional = Vec::new();
     let mut i = 0;
     while i < rest.len() {
         let a = &rest[i];
         if let Some(key) = a.strip_prefix("--") {
+            if SWITCHES.contains(&key) {
+                flags.insert(key.to_string(), "1".to_string());
+                i += 1;
+                continue;
+            }
             let next = rest.get(i + 1);
             match next {
                 Some(v) if !v.starts_with("--") => {
@@ -535,7 +594,10 @@ fn parse_args(rest: &[String]) -> (BTreeMap<String, String>, Vec<String>) {
                     i += 2;
                 }
                 _ => {
-                    flags.insert(key.to_string(), "1".to_string());
+                    // A flag with no value is recorded as empty so callers can
+                    // reject it (--ref, --store, --profile) instead of acting
+                    // on a made-up "1".
+                    flags.insert(key.to_string(), String::new());
                     i += 1;
                 }
             }
@@ -545,4 +607,37 @@ fn parse_args(rest: &[String]) -> (BTreeMap<String, String>, Vec<String>) {
         }
     }
     (flags, positional)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn switches_do_not_consume_the_next_positional_argument() {
+        let (flags, positional) = parse_args(&args(&["--submit", "hello"]));
+        assert_eq!(flags.get("submit").map(String::as_str), Some("1"));
+        assert_eq!(positional, vec!["hello".to_string()]);
+    }
+
+    #[test]
+    fn a_value_flag_without_a_value_is_empty_not_one() {
+        let (flags, positional) = parse_args(&args(&["--ref"]));
+        assert_eq!(flags.get("ref").map(String::as_str), Some(""));
+        assert!(positional.is_empty());
+        let (flags, _) = parse_args(&args(&["--checked"]));
+        assert_eq!(flags.get("checked").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn ordinary_flags_still_take_their_value() {
+        let (flags, positional) = parse_args(&args(&["--ref", "12", "Save", "--text", "Save now"]));
+        assert_eq!(flags.get("ref").map(String::as_str), Some("12"));
+        assert_eq!(flags.get("text").map(String::as_str), Some("Save now"));
+        assert_eq!(positional, vec!["Save".to_string()]);
+    }
 }

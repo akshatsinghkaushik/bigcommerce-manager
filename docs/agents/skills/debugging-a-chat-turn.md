@@ -53,10 +53,14 @@ test to match the model.
 
 ## The model
 
-7B Q4_K_M is the floor. The 3B was removed after it repeated failing calls and
-reported filters it never applied; if a turn looks like that on 7B, check the
-model panel says 7B (the setup row judges the file by size) before blaming the
-prompt.
+The default is Qwen2.5 7B Instruct Q4_K_M (`models/model.gguf`), and the catalog
+in `models.rs` and the table in `docs/app.md` list every model on offer,
+including the 3B and 4B entries. Every one of them must pass the same 15-run
+gate in `validating-operations.md`, so if a turn repeats a failing call or
+reports a filter it never applied, fix the prompt or the guard rather than
+treating it as a floor to raise. The original 3B Qwen was removed for that
+habit; check the model panel says the model you meant to test (the setup row
+judges the file by size) before blaming the prompt.
 
 ## What "fixed" looks like
 

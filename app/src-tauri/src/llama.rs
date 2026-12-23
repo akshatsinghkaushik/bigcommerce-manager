@@ -30,12 +30,13 @@ pub fn server_binary() -> PathBuf {
     if let Some(path) = downloaded_server() {
         return path;
     }
-    if let Some(path) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path) {
-            let candidate = dir.join(server_file_name());
-            if candidate.is_file() {
-                return candidate;
-            }
+    // The desktop session's PATH is short, so use the same search path as the
+    // rest of the app (it adds Homebrew's folders on macOS).
+    let path = super::deps::search_path();
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(server_file_name());
+        if candidate.is_file() {
+            return candidate;
         }
     }
     server_dir().join(server_file_name())

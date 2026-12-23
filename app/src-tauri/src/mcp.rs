@@ -6,16 +6,24 @@
 //! trail, whichever front end is asking.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+/// How long a call may wait for the manager before it is treated as stalled.
+const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+/// A restart waits only briefly for the old manager to shut down gracefully.
+const STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const START_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct Mcp {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    lines: mpsc::Receiver<std::io::Result<String>>,
     next_id: i64,
+    broken: bool,
 }
 
 pub fn data_dir() -> std::path::PathBuf {
@@ -79,30 +87,49 @@ pub fn manager_binary() -> std::path::PathBuf {
 
 impl Mcp {
     pub fn start(binary: &std::path::Path) -> std::io::Result<Self> {
-        let mut child = Command::new(binary)
+        let mut child = std::process::Command::new(binary)
             .env("PATH", super::deps::search_path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
             .spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");
         let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-        let mut mcp = Self { child, stdin, stdout, next_id: 1 };
-        mcp.rpc(
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines() {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut mcp = Self { child, stdin, lines, next_id: 1, broken: false };
+        let initialize = mcp.rpc_bounded(
             "initialize",
             json!({
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
                 "clientInfo": { "name": "bigcommerce-manager-app", "version": "0.1.0" }
             }),
-        )?;
-        mcp.notify("notifications/initialized", json!({}))?;
+            START_TIMEOUT,
+        );
+        if let Err(error) = initialize {
+            mcp.shutdown();
+            return Err(error);
+        }
+        if let Err(error) = mcp.notify("notifications/initialized", json!({})) {
+            mcp.shutdown();
+            return Err(error);
+        }
         Ok(mcp)
     }
 
     fn send(&mut self, obj: Value) -> std::io::Result<()> {
-        writeln!(self.stdin, "{obj}")?;
-        self.stdin.flush()
+        let result = writeln!(self.stdin, "{obj}").and_then(|()| self.stdin.flush());
+        if result.is_err() {
+            self.broken = true;
+        }
+        result
     }
 
     fn notify(&mut self, method: &str, params: Value) -> std::io::Result<()> {
@@ -110,14 +137,38 @@ impl Mcp {
     }
 
     pub fn rpc(&mut self, method: &str, params: Value) -> std::io::Result<Value> {
+        self.rpc_bounded(method, params, RPC_TIMEOUT)
+    }
+
+    fn rpc_bounded(&mut self, method: &str, params: Value, timeout: Duration) -> std::io::Result<Value> {
+        if self.broken {
+            return Err(std::io::Error::other("the manager connection is closed"));
+        }
         self.next_id += 1;
         let id = self.next_id;
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let deadline = Instant::now() + timeout;
         loop {
-            let mut line = String::new();
-            if self.stdout.read_line(&mut line)? == 0 {
-                return Err(std::io::Error::other("the manager exited"));
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.broken = true;
+                return Err(std::io::Error::other("the manager did not answer within the time limit"));
             }
+            let line = match self.lines.recv_timeout(remaining) {
+                Ok(Ok(line)) => line,
+                Ok(Err(error)) => {
+                    self.broken = true;
+                    return Err(error);
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.broken = true;
+                    return Err(std::io::Error::other("the manager did not answer within the time limit"));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.broken = true;
+                    return Err(std::io::Error::other("the manager exited"));
+                }
+            };
             let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { continue };
             if value.get("id").and_then(Value::as_i64) != Some(id) {
                 continue;
@@ -127,6 +178,17 @@ impl Mcp {
             }
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
+    }
+
+    /// Whether the process has exited or the connection has failed.
+    pub fn is_dead(&mut self) -> bool {
+        self.broken || !matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// End the process and reap it, so repeated restarts do not leave zombies.
+    pub fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 
     /// Call one tool and return its text, or its error text. Tool errors are
@@ -171,19 +233,32 @@ impl Manager {
 
     pub fn with<R>(&self, f: impl FnOnce(&mut Mcp) -> R) -> Result<R, String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
+        if guard.as_mut().is_some_and(|mcp| mcp.is_dead()) {
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown();
+            }
+        }
         if guard.is_none() {
             let mcp = Mcp::start(&self.binary).map_err(|e| e.to_string())?;
             *guard = Some(mcp);
         }
-        Ok(f(guard.as_mut().expect("just started")))
+        let mcp = guard.as_mut().expect("just started");
+        let result = f(mcp);
+        let dead = mcp.is_dead();
+        if dead {
+            if let Some(mut dead) = guard.take() {
+                dead.shutdown();
+            }
+        }
+        Ok(result)
     }
 
     /// Replace the process, for a restart button or after a crash.
     pub fn restart(&self) -> Result<(), String> {
         let mut guard = self.client.lock().map_err(|e| e.to_string())?;
         if let Some(mut mcp) = guard.take() {
-            let _ = mcp.rpc("tools/call", json!({ "name": "bc_session", "arguments": { "action": "stop" } }));
-            let _ = mcp.child.kill();
+            let _ = mcp.rpc_bounded("tools/call", json!({ "name": "bc_session", "arguments": { "action": "stop" } }), STOP_TIMEOUT);
+            mcp.shutdown();
         }
         let mcp = Mcp::start(&self.binary).map_err(|e| e.to_string())?;
         *guard = Some(mcp);

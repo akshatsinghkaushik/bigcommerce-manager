@@ -36,12 +36,31 @@ pub fn current_run() -> Option<PathBuf> {
 fn tail_lines(path: &Path, want: usize) -> Vec<Value> {
     let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
     let Ok(len) = file.metadata().map(|m| m.len()) else { return Vec::new() };
-    let start = len.saturating_sub(64 * 1024);
+    let mut start = len.saturating_sub(64 * 1024);
+    let mut partial = false;
+    // Never start inside a line or a multi-byte character: a partial line is
+    // dropped rather than failing the whole read.
+    if start > 0 {
+        let mut previous = [0u8; 1];
+        let at_boundary = file
+            .seek(SeekFrom::Start(start - 1))
+            .and_then(|_| file.read_exact(&mut previous))
+            .is_ok()
+            && previous[0] == b'\n';
+        if !at_boundary {
+            start += 1;
+            partial = true;
+        }
+    }
     let _ = file.seek(SeekFrom::Start(start));
-    let mut buf = String::new();
-    let _ = file.read_to_string(&mut buf);
-    let mut lines: Vec<Value> = buf
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let mut lines: Vec<Value> = text
         .lines()
+        .skip(usize::from(partial))
         .filter(|l| l.trim_start().starts_with('{'))
         .filter_map(|l| serde_json::from_str(l).ok())
         .collect();
@@ -258,34 +277,88 @@ fn serve_from(run: &Path, request_path: &str, range: Option<&str>) -> tauri::htt
     if !path.starts_with(&root) || !path.is_file() {
         return not_found("not a run file");
     }
-    let Ok(bytes) = std::fs::read(&path) else { return not_found("could not read the file") };
+    let Ok(meta) = std::fs::metadata(&path) else { return not_found("could not read the file") };
+    let total = meta.len();
     let mime = mime_of(&path);
     let mut builder = Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
-    if let Some(spec) = range.and_then(|r| r.strip_prefix("bytes=")) {
-        let (start, end) = spec.split_once('-').unwrap_or((spec, ""));
-        let total = bytes.len() as u64;
-        let start: u64 = start.trim().parse().unwrap_or(0);
-        let end: u64 = if end.trim().is_empty() { total.saturating_sub(1) } else { end.trim().parse().unwrap_or(total.saturating_sub(1)) };
-        if start >= total || start > end {
-            return Response::builder().status(StatusCode::RANGE_NOT_SATISFIABLE).body(Vec::new()).unwrap_or_else(|_| Response::new(Vec::new()));
+    if let Some(span) = range.and_then(|r| r.strip_prefix("bytes=")).map(|spec| parse_range(spec, total)) {
+        match span {
+            ByteRange::Unsatisfiable => {
+                return Response::builder()
+                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                    .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                    .body(Vec::new())
+                    .unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+            ByteRange::Span(start, end) => {
+                // Read only the requested bytes, so seeking a large video does
+                // not read the whole file.
+                let Ok(mut file) = std::fs::File::open(&path) else { return not_found("could not read the file") };
+                let length = (end - start + 1) as usize;
+                let mut slice = vec![0u8; length];
+                let read = file
+                    .seek(SeekFrom::Start(start))
+                    .and_then(|_| file.read_exact(&mut slice));
+                if read.is_err() {
+                    return not_found("could not read the file");
+                }
+                builder = builder
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
+                return builder.body(slice).unwrap_or_else(|_| Response::new(Vec::new()));
+            }
+            ByteRange::Full => {}
         }
-        let end = end.min(total.saturating_sub(1));
-        let slice = bytes[start as usize..=end as usize].to_vec();
-        builder = builder
-            .status(StatusCode::PARTIAL_CONTENT)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"));
-        return builder.body(slice).unwrap_or_else(|_| Response::new(Vec::new()));
     }
+    let Ok(bytes) = std::fs::read(&path) else { return not_found("could not read the file") };
     builder.status(StatusCode::OK).body(bytes).unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+enum ByteRange {
+    Full,
+    Unsatisfiable,
+    Span(u64, u64),
+}
+
+/// Parse one `Range: bytes=...` value against a known file length. A malformed
+/// range is ignored and the whole file is served.
+fn parse_range(spec: &str, total: u64) -> ByteRange {
+    let spec = spec.split(',').next().unwrap_or("").trim();
+    let Some((start_raw, end_raw)) = spec.split_once('-') else { return ByteRange::Full };
+    let (start_raw, end_raw) = (start_raw.trim(), end_raw.trim());
+    if start_raw.is_empty() {
+        // A suffix range asks for the last N bytes.
+        let Ok(n) = end_raw.parse::<u64>() else { return ByteRange::Full };
+        if n == 0 || total == 0 {
+            return ByteRange::Unsatisfiable;
+        }
+        return ByteRange::Span(total.saturating_sub(n), total - 1);
+    }
+    let Ok(start) = start_raw.parse::<u64>() else { return ByteRange::Full };
+    if start >= total {
+        return ByteRange::Unsatisfiable;
+    }
+    let end = if end_raw.is_empty() {
+        total.saturating_sub(1)
+    } else {
+        match end_raw.parse::<u64>() {
+            Ok(end) => end.min(total.saturating_sub(1)),
+            Err(_) => return ByteRange::Full,
+        }
+    };
+    if start > end {
+        return ByteRange::Unsatisfiable;
+    }
+    ByteRange::Span(start, end)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{percent_decode, serve_from};
+    use super::{parse_range, percent_decode, serve_from, ByteRange};
 
     #[test]
     fn a_percent_encoded_name_is_decoded() {
@@ -317,6 +390,48 @@ mod tests {
 
         assert_eq!(serve_from(&run, "/../secret", None).status(), 404);
         assert_eq!(serve_from(&run, "/missing.txt", None).status(), 404);
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[test]
+    fn suffix_ranges_and_malformed_ranges_are_handled() {
+        let run = std::env::temp_dir().join("bcm-live-suffix");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("video.mp4"), b"0123456789").unwrap();
+
+        let tail = serve_from(&run, "/video.mp4", Some("bytes=-3"));
+        assert_eq!(tail.status(), 206);
+        assert_eq!(tail.headers().get("content-range").unwrap(), "bytes 7-9/10");
+        assert_eq!(tail.body(), b"789");
+
+        assert!(matches!(parse_range("-0", 10), ByteRange::Unsatisfiable));
+        assert_eq!(serve_from(&run, "/video.mp4", Some("bytes=-0")).status(), 416);
+        assert_eq!(serve_from(&run, "/video.mp4", Some("bytes=-20")).body(), b"0123456789");
+
+        // A malformed range is ignored and the whole file is returned.
+        assert!(matches!(parse_range("abc-", 10), ByteRange::Full));
+        assert!(matches!(parse_range("2-xyz", 10), ByteRange::Full));
+        let whole = serve_from(&run, "/video.mp4", Some("bytes=abc-"));
+        assert_eq!(whole.status(), 200);
+        assert_eq!(whole.body(), b"0123456789");
+        let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[test]
+    fn a_tail_that_starts_inside_a_character_or_line_keeps_the_whole_lines() {
+        let run = std::env::temp_dir().join("bcm-live-tail");
+        let _ = std::fs::remove_dir_all(&run);
+        std::fs::create_dir_all(&run).unwrap();
+        let mut bytes = Vec::new();
+        for i in 0..4000 {
+            let word = if i == 3999 { "ééé" } else { "aaaa" };
+            bytes.extend_from_slice(format!("{{\"seq\":{i},\"text\":\"{word}\"}}\n").as_bytes());
+        }
+        std::fs::write(run.join("audit.jsonl"), &bytes).unwrap();
+        let tail = super::tail_lines(&run.join("audit.jsonl"), 5);
+        assert_eq!(tail.len(), 5);
+        assert_eq!(tail.last().unwrap()["seq"], 3999);
         let _ = std::fs::remove_dir_all(&run);
     }
 }

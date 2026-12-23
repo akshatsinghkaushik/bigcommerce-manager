@@ -32,4 +32,6 @@ fn a_bad_tool_name_is_reported_not_fatal() {
     let mut mcp = mcp::Mcp::start(&binary()).expect("the manager should start");
     let error = mcp.call("bc_nope", serde_json::json!({})).expect_err("an unknown tool should error");
     assert!(error.contains("unknown_tool"), "{error}");
+    let tools = mcp.tools().expect("the manager should still answer after an unknown tool");
+    assert!(tools.iter().any(|t| t.get("name").and_then(|v| v.as_str()) == Some("bc_page")), "the manager is still usable after an unknown tool");
 }

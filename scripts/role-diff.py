@@ -10,6 +10,7 @@ hides what a role may not have.
 """
 import json
 import sys
+from urllib.parse import urlparse
 
 
 def load(path):
@@ -25,9 +26,9 @@ def reachable(page):
     """
     if page.get("status") != "[Supported]":
         return False
-    url = (page.get("url") or "").split("?")[0].split("#")[0]
-    want = page.get("path", "").split("?")[0]
-    return want in url
+    url = urlparse(page.get("url") or "").path.rstrip("/") or "/"
+    want = urlparse(page.get("path", "")).path.rstrip("/") or "/"
+    return url == want
 
 
 def by_path(doc):

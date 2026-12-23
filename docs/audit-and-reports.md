@@ -22,7 +22,9 @@ agent, and a video.
 The current run is shared between processes and lapses after six idle hours.
 
 ```bash
-bigcommerce-manager session log | list | stop
+bigcommerce-manager session log
+bigcommerce-manager session list
+bigcommerce-manager session stop
 ```
 
 ## One audit line
@@ -56,8 +58,8 @@ bigcommerce-manager session log | list | stop
 | `selected` | `name`, `before`, `after` | `select` |
 | `location` | `before`, `after` | `open`, `goto` |
 
-Clicks, key presses, uploads and reads record none.
-Decision [0005](decisions/0005-what-can-be-put-back.md) says why.
+Clicks, key presses, uploads and reads record none; the rules are owned by
+decision [0005](decisions/0005-what-can-be-put-back.md).
 
 ```mermaid
 flowchart LR
@@ -65,7 +67,8 @@ flowchart LR
     b -->|bc_revert 3| c["#4 revert: applied again"]
 ```
 
-Only the newest line in a chain can be reverted.
+Only the newest line in a chain can be reverted; see decision
+[0005](decisions/0005-what-can-be-put-back.md).
 
 ## Network
 

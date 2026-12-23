@@ -96,10 +96,17 @@ impl Browser {
         if headless {
             cmd.arg("--headless=new").arg("--hide-scrollbars");
         }
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| AppError::new("chrome_missing", format!("could not start Chrome: {e}")))?;
-        let (port, path) = wait_for_devtools(profile, Duration::from_secs(25))?;
+        let (port, path) = match wait_for_devtools(profile, Duration::from_secs(25)) {
+            Ok(v) => v,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
         Self::connect(port, path, profile, headless, Some(child))
     }
 
@@ -108,10 +115,36 @@ impl Browser {
         path: String,
         profile: &Path,
         headless: bool,
-        child: Option<Child>,
+        mut child: Option<Child>,
+    ) -> Result<Self> {
+        // Any failure after spawning Chrome must stop the process we started,
+        // or it keeps the profile and a later launch is forwarded to it.
+        let outcome = Self::connect_inner(port, path, profile, headless, &mut child);
+        if outcome.is_err()
+            && let Some(c) = child.as_mut()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        outcome
+    }
+
+    fn connect_inner(
+        port: u16,
+        path: String,
+        profile: &Path,
+        headless: bool,
+        child: &mut Option<Child>,
     ) -> Result<Self> {
         let url = format!("ws://127.0.0.1:{port}{path}");
-        let (mut ws, _) = tungstenite::connect(url.as_str())
+        // Open the socket and bound the handshake too, so a hung Chrome that
+        // accepts TCP but never answers cannot hang the manager.
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let stream = std::net::TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+            .map_err(|e| AppError::new("browser_connect", format!("could not connect to Chrome: {e}")))?;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+        let (mut ws, _) = tungstenite::client(url.as_str(), tungstenite::stream::MaybeTlsStream::Plain(stream))
             .map_err(|e| AppError::new("browser_connect", format!("could not attach to Chrome: {e}")))?;
         // A short read timeout is what lets send() pump events while it waits.
         if let tungstenite::stream::MaybeTlsStream::Plain(tcp) = ws.get_mut() {
@@ -119,7 +152,7 @@ impl Browser {
         }
 
         let mut browser = Self {
-            child,
+            child: None,
             ws,
             session: String::new(),
             next_id: 0,
@@ -166,6 +199,7 @@ impl Browser {
         ] {
             browser.send(method, params, None)?;
         }
+        browser.child = child.take();
         Ok(browser)
     }
 
@@ -236,7 +270,8 @@ impl Browser {
                 Ok(_) => continue,
                 Err(tungstenite::Error::Io(err))
                     if err.kind() == std::io::ErrorKind::WouldBlock
-                        || err.kind() == std::io::ErrorKind::TimedOut =>
+                        || err.kind() == std::io::ErrorKind::TimedOut
+                        || err.kind() == std::io::ErrorKind::Interrupted =>
                 {
                     if Instant::now() >= deadline {
                         return Ok(None);
@@ -244,25 +279,29 @@ impl Browser {
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
-                // tungstenite wraps a timeout that fired mid-frame the same way.
+                // Any other I/O error means the socket is dead (reset, broken
+                // pipe, EOF): report it at once rather than waiting out the
+                // caller's deadline.
                 Err(tungstenite::Error::Io(err)) => {
-                    if Instant::now() >= deadline {
-                        return Ok(None);
-                    }
-                    if err.kind() == std::io::ErrorKind::UnexpectedEof {
-                        return Err(AppError::new("browser_closed", "Chrome went away"));
-                    }
-                    std::thread::sleep(Duration::from_millis(5));
-                    continue;
+                    return Err(AppError::new("browser_closed", format!("Chrome went away: {err}")));
                 }
-                Err(tungstenite::Error::ConnectionClosed) => {
+                Err(tungstenite::Error::ConnectionClosed) | Err(tungstenite::Error::AlreadyClosed) => {
                     return Err(AppError::new("browser_closed", "the browser connection closed"));
                 }
-                Err(err) => {
+                Err(tungstenite::Error::Protocol(err)) => {
+                    return Err(AppError::new("browser_closed", format!("WebSocket protocol error: {err}")));
+                }
+                // Other terminal errors cannot recover on the same connection.
+                Err(err @ (tungstenite::Error::Utf8(_)
+                | tungstenite::Error::Url(_)
+                | tungstenite::Error::Http(_)
+                | tungstenite::Error::AttackAttempt)) => {
+                    return Err(AppError::new("browser_closed", format!("the browser connection failed: {err}")));
+                }
+                Err(_) => {
                     if Instant::now() >= deadline {
                         return Ok(None);
                     }
-                    let _ = err;
                     std::thread::sleep(Duration::from_millis(5));
                     continue;
                 }
@@ -348,6 +387,9 @@ impl Browser {
                 );
             }
             "Network.responseReceived" => {
+                if !self.net_open.contains_key(id) {
+                    return;
+                }
                 let status = params
                     .pointer("/response/status")
                     .and_then(Value::as_u64)
@@ -355,16 +397,29 @@ impl Browser {
                 self.net_status.insert(id.to_string(), status);
             }
             "Network.loadingFinished" => {
-                let Some(call) = self.net_open.remove(id) else { return };
-                let status = self.net_status.remove(id).unwrap_or(0);
-                // A beacon answering 204 did not change anything worth a line.
-                if status == 204 {
+                let Some(call) = self.net_open.remove(id) else {
+                    self.net_status.remove(id);
                     return;
-                }
+                };
+                let status = self.net_status.remove(id).unwrap_or(0);
                 self.net_done.push(NetCall {
                     method: call.method,
                     path: call.path,
                     status,
+                    ms: call.started.elapsed().as_millis() as u64,
+                    kind: call.kind,
+                });
+            }
+            "Network.loadingFailed" => {
+                let Some(call) = self.net_open.remove(id) else {
+                    self.net_status.remove(id);
+                    return;
+                };
+                self.net_status.remove(id);
+                self.net_done.push(NetCall {
+                    method: call.method,
+                    path: call.path,
+                    status: 0,
                     ms: call.started.elapsed().as_millis() as u64,
                     kind: call.kind,
                 });
@@ -423,13 +478,27 @@ impl Browser {
     }
 
     pub fn goto(&mut self, url: &str) -> Result<()> {
-        if let Err(err) = self.send("Page.navigate", json!({ "url": url }), None) {
-            // A second navigation can cancel the first; one retry settles it.
-            if !err.message.contains("cancel") && !err.message.contains("Cannot navigate") {
-                return Err(err);
+        let mut result = match self.send("Page.navigate", json!({ "url": url }), None) {
+            Ok(v) => v,
+            Err(err) => {
+                // A second navigation can cancel the first; one retry settles it.
+                if !err.message.contains("cancel") && !err.message.contains("Cannot navigate") {
+                    return Err(err);
+                }
+                sleep(300);
+                self.send("Page.navigate", json!({ "url": url }), None)?
             }
+        };
+        check_navigation(&result, url)?;
+        // Page.navigate can also succeed with an errorText (DNS failure,
+        // refused connection). Retry once if that error is a cancellation.
+        if let Some(err) = result.get("errorText").and_then(Value::as_str)
+            && !err.is_empty()
+            && (err.contains("ABORTED") || err.contains("cancel"))
+        {
             sleep(300);
-            self.send("Page.navigate", json!({ "url": url }), None)?;
+            result = self.send("Page.navigate", json!({ "url": url }), None)?;
+            check_navigation(&result, url)?;
         }
         // settle() alone returns at once on the old page: about:blank is already
         // "complete", so wait for the new document before judging it ready.
@@ -512,14 +581,16 @@ impl Browser {
     }
 
     pub fn key(&mut self, combo: &str) -> Result<()> {
-        let (key, code, modifiers) = key_descriptor(combo);
+        let (key, code, modifiers, vk_code) = key_descriptor(combo)?;
         for kind in ["keyDown", "keyUp"] {
-            self.send(
-                "Input.dispatchKeyEvent",
-                json!({ "type": kind, "key": key, "code": code, "modifiers": modifiers,
-                        "windowsVirtualKeyCode": vk(&key) }),
-                None,
-            )?;
+            let mut params = json!({ "type": kind, "key": key, "code": code, "modifiers": modifiers,
+                    "windowsVirtualKeyCode": vk_code });
+            // Blink only dispatches keypress (what submits a form) when the
+            // keydown carries text, so Enter needs "\r" as a real keyboard does.
+            if kind == "keyDown" && key == "Enter" && modifiers & (1 | 2 | 4) == 0 {
+                params["text"] = json!("\r");
+            }
+            self.send("Input.dispatchKeyEvent", params, None)?;
         }
         Ok(())
     }
@@ -557,7 +628,21 @@ impl Browser {
 
     pub fn start_screencast(&mut self, dir: &Path) -> Result<()> {
         std::fs::create_dir_all(dir)?;
-        self.screencast = Some(Screencast { dir: dir.to_path_buf(), index: 0 });
+        // A second process joining the run continues the numbering instead of
+        // overwriting frames already in the folder.
+        let index = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .filter_map(|e| e.ok())
+                    .filter_map(|e| {
+                        let name = e.file_name().to_string_lossy().to_string();
+                        name.strip_suffix(".jpg").and_then(|stem| stem.parse::<u64>().ok())
+                    })
+                    .max()
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        self.screencast = Some(Screencast { dir: dir.to_path_buf(), index });
         self.send(
             "Page.startScreencast",
             json!({ "format": "jpeg", "quality": 70, "maxWidth": VIEWPORT.0, "maxHeight": VIEWPORT.1, "everyNthFrame": 1 }),
@@ -653,10 +738,22 @@ pub fn chrome_executable() -> Result<PathBuf> {
             return Ok(PathBuf::from(c));
         }
     }
+    if cfg!(target_os = "windows") {
+        let roots = ["ProgramFiles", "ProgramFiles(x86)", "LocalAppData"];
+        for root in roots {
+            if let Ok(base) = std::env::var(root) {
+                let candidate = PathBuf::from(base).join("Google/Chrome/Application/chrome.exe");
+                if candidate.exists() {
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+    let finder = if cfg!(target_os = "windows") { "where" } else { "which" };
     for name in ["google-chrome", "chromium", "chrome"] {
-        if let Ok(out) = Command::new("which").arg(name).output()
+        if let Ok(out) = Command::new(finder).arg(name).output()
             && out.status.success() {
-                let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
                 if !path.is_empty() {
                     return Ok(PathBuf::from(path));
                 }
@@ -670,8 +767,14 @@ pub fn chrome_executable() -> Result<PathBuf> {
 
 /// Stop every Chrome running on this profile, so a fresh launch owns it.
 pub fn stop_profile_browsers(profile: &Path) -> usize {
-    // No leading dashes in the pattern: pkill would read them as options.
-    let pattern = format!("user-data-dir={}", profile.display());
+    if cfg!(target_os = "windows") {
+        return stop_profile_browsers_windows(profile);
+    }
+    // No leading dashes in the pattern: pkill would read them as options. The
+    // path is escaped and anchored at an argument boundary, so /profile does
+    // not also match /profile-staging.
+    let escaped = escape_regex(&profile.display().to_string());
+    let pattern = format!("user-data-dir={escaped}( |$)");
     let out = Command::new("pkill").arg("-f").arg(&pattern).output();
     let killed = out.map(|o| o.status.success()).unwrap_or(false) as usize;
     let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
@@ -746,7 +849,7 @@ fn wait_for_devtools(profile: &Path, timeout: Duration) -> Result<(u16, String)>
     ))
 }
 
-fn key_descriptor(combo: &str) -> (String, String, u32) {
+fn key_descriptor(combo: &str) -> Result<(String, String, u32, u32)> {
     let mut modifiers = 0;
     let mut key = combo.trim();
     for _ in 0..4 {
@@ -756,6 +859,9 @@ fn key_descriptor(combo: &str) -> (String, String, u32) {
         } else if let Some(rest) = key.strip_prefix("Ctrl+") {
             modifiers |= 2;
             key = rest;
+        } else if let Some(rest) = key.strip_prefix("Alt+") {
+            modifiers |= 1;
+            key = rest;
         } else if let Some(rest) = key.strip_prefix("Shift+") {
             modifiers |= 8;
             key = rest;
@@ -763,30 +869,121 @@ fn key_descriptor(combo: &str) -> (String, String, u32) {
             break;
         }
     }
-    let code = if key.len() == 1 && key.chars().all(|c| c.is_ascii_alphabetic()) {
-        format!("Key{}", key.to_ascii_uppercase())
-    } else {
-        key.to_string()
-    };
-    (key.to_string(), code, modifiers)
+    if key.is_empty() {
+        return Err(AppError::new("bad_request", format!("no key in \"{combo}\"")));
+    }
+    let (code, vk_code) = key_spec(key).ok_or_else(|| {
+        AppError::new(
+            "bad_request",
+            format!("unsupported key \"{key}\": use a letter, digit, punctuation, Enter, Escape, Tab, Backspace, Delete, Space, Home, End, PageUp, PageDown, an arrow key or F1-F12"),
+        )
+    })?;
+    Ok((key.to_string(), code, modifiers, vk_code))
 }
 
-fn vk(key: &str) -> u32 {
-    let named = match key {
-        "Enter" => 13,
-        "Tab" => 9,
-        "Escape" => 27,
-        "Backspace" => 8,
-        "ArrowUp" => 38,
-        "ArrowDown" => 40,
-        "ArrowLeft" => 37,
-        "ArrowRight" => 39,
-        _ => 0,
-    };
-    if named != 0 {
-        return named;
+/// The CDP code name and virtual key code for one key name. Unknown names are
+/// refused instead of guessed, so "Delete" is not sent as the letter D.
+fn key_spec(key: &str) -> Option<(String, u32)> {
+    const NAMED: &[(&str, &str, u32)] = &[
+        ("Enter", "Enter", 13),
+        ("Tab", "Tab", 9),
+        ("Escape", "Escape", 27),
+        ("Backspace", "Backspace", 8),
+        ("Delete", "Delete", 46),
+        ("Insert", "Insert", 45),
+        ("Home", "Home", 36),
+        ("End", "End", 35),
+        ("PageUp", "PageUp", 33),
+        ("PageDown", "PageDown", 34),
+        ("ArrowUp", "ArrowUp", 38),
+        ("ArrowDown", "ArrowDown", 40),
+        ("ArrowLeft", "ArrowLeft", 37),
+        ("ArrowRight", "ArrowRight", 39),
+        ("Space", "Space", 32),
+        (" ", "Space", 32),
+        ("F1", "F1", 112),
+        ("F2", "F2", 113),
+        ("F3", "F3", 114),
+        ("F4", "F4", 115),
+        ("F5", "F5", 116),
+        ("F6", "F6", 117),
+        ("F7", "F7", 118),
+        ("F8", "F8", 119),
+        ("F9", "F9", 120),
+        ("F10", "F10", 121),
+        ("F11", "F11", 122),
+        ("F12", "F12", 123),
+        (".", "Period", 190),
+        (",", "Comma", 188),
+        ("/", "Slash", 191),
+        (";", "Semicolon", 186),
+        ("'", "Quote", 222),
+        ("[", "BracketLeft", 219),
+        ("]", "BracketRight", 221),
+        ("\\", "Backslash", 220),
+        ("-", "Minus", 189),
+        ("=", "Equal", 187),
+        ("`", "Backquote", 192),
+    ];
+    if let Some((_, code, vk)) = NAMED.iter().find(|(name, _, _)| *name == key) {
+        return Some(((*code).to_string(), *vk));
     }
-    key.chars().next().map(|c| c.to_ascii_uppercase() as u32).unwrap_or(0)
+    let mut chars = key.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    if c.is_ascii_alphabetic() {
+        let up = c.to_ascii_uppercase();
+        return Some((format!("Key{up}"), up as u32));
+    }
+    if c.is_ascii_digit() {
+        return Some((format!("Digit{c}"), c as u32));
+    }
+    None
+}
+
+fn check_navigation(result: &Value, url: &str) -> Result<()> {
+    let Some(err) = result.get("errorText").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return Ok(());
+    };
+    // A cancelled navigation (ERR_ABORTED) is expected when the page starts
+    // another load; goto() retries it once. Any other errorText is a failure.
+    if err.contains("ABORTED") || err.contains("cancel") {
+        return Ok(());
+    }
+    Err(AppError::new("navigation_failed", format!("could not load {url}: {err}")))
+}
+
+fn escape_regex(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 8);
+    for c in s.chars() {
+        if matches!(c, '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn stop_profile_browsers_windows(profile: &Path) -> usize {
+    let path = profile.display().to_string().replace('\'', "''");
+    let script = format!(
+        "Get-CimInstance Win32_Process | Where-Object {{ $_.CommandLine -like '*--user-data-dir={path} *' -or $_.CommandLine -like '*--user-data-dir={path}' }} | ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+    );
+    let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output();
+    let killed = out.map(|o| o.status.success()).unwrap_or(false) as usize;
+    let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+    if killed > 0 {
+        sleep(600);
+    }
+    killed
+}
+
+#[cfg(not(target_os = "windows"))]
+fn stop_profile_browsers_windows(_profile: &Path) -> usize {
+    0
 }
 
 fn now_ms() -> u64 {
@@ -824,12 +1021,20 @@ fn relevant(kind: &str, path: &str) -> bool {
     if !(path.starts_with("/manage") || path.starts_with("/api") || path.starts_with("/admin")) {
         return false;
     }
-    const NOISE: [&str; 14] = [
-        "envelope",        // error reporting, one per page action
+    let path_only = path.split('?').next().unwrap_or(path);
+    const NOISE_PREFIXES: [&str; 3] = [
+        "/remote.php",      // session keep alive
+        "/admin/iac/",      // installed apps, polled by the shell
+        "/admin/services/", // store metadata the shell wants
+    ];
+    if NOISE_PREFIXES.iter().any(|p| path_only.starts_with(p)) {
+        return false;
+    }
+    // Match whole path segments, not substrings: "ping" must not drop
+    // /manage/settings/shipping, and "track" must not drop tracking pages.
+    const NOISE_SEGMENTS: [&str; 9] = [
+        "envelope",    // error reporting, one per page action
         "heartbeat",
-        "/remote.php",     // session keep alive
-        "/admin/iac/",     // installed apps, polled by the shell
-        "/admin/services/",// store metadata the shell wants
         "store-token",
         "analytics",
         "telemetry",
@@ -837,10 +1042,19 @@ fn relevant(kind: &str, path: &str) -> bool {
         "track",
         "beacon",
         "ping",
-        "favicon",
-        "manifest.json",
     ];
-    !NOISE.iter().any(|n| path.contains(n))
+    let segments: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.iter().any(|seg| {
+        let lower = seg.to_ascii_lowercase();
+        NOISE_SEGMENTS.iter().any(|n| lower == *n || lower.starts_with(&format!("{n}.")))
+    }) {
+        return false;
+    }
+    let last = segments.last().copied().unwrap_or("");
+    if last.eq_ignore_ascii_case("favicon.ico") || last.eq_ignore_ascii_case("manifest.json") {
+        return false;
+    }
+    true
 }
 
 pub fn sleep(ms: u64) {
@@ -888,10 +1102,32 @@ mod tests {
 
     #[test]
     fn key_combos_split_into_modifiers() {
-        assert_eq!(key_descriptor("Meta+a"), ("a".into(), "KeyA".into(), 4));
-        assert_eq!(key_descriptor("Enter"), ("Enter".into(), "Enter".into(), 0));
-        assert_eq!(key_descriptor("Shift+Tab"), ("Tab".into(), "Tab".into(), 8));
-        assert_eq!(vk("Enter"), 13);
+        assert_eq!(key_descriptor("Meta+a").unwrap(), ("a".into(), "KeyA".into(), 4, 65));
+        assert_eq!(key_descriptor("Enter").unwrap(), ("Enter".into(), "Enter".into(), 0, 13));
+        assert_eq!(key_descriptor("Shift+Tab").unwrap(), ("Tab".into(), "Tab".into(), 8, 9));
+        assert_eq!(key_descriptor("Alt+ArrowLeft").unwrap(), ("ArrowLeft".into(), "ArrowLeft".into(), 1, 37));
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_and_punctuation_maps_to_its_own_code() {
+        assert!(key_descriptor("Bogus").is_err());
+        assert!(key_descriptor("").is_err());
+        assert_eq!(key_spec("Delete"), Some(("Delete".into(), 46)));
+        assert_eq!(key_spec("Home"), Some(("Home".into(), 36)));
+        assert_eq!(key_spec("."), Some(("Period".into(), 190)));
+        assert_eq!(key_spec("1"), Some(("Digit1".into(), 49)));
+    }
+
+    #[test]
+    fn network_noise_matches_segments_not_substrings() {
+        assert!(relevant("XHR", "/manage/settings/shipping"));
+        assert!(relevant("XHR", "/manage/orders/tracking-numbers"));
+        assert!(!relevant("XHR", "/manage/ping"));
+        assert!(!relevant("XHR", "/admin/ping?x=1"));
+        assert!(!relevant("XHR", "/manage/analytics/pageviews"));
+        assert!(!relevant("Fetch", "/manage/manifest.json"));
+        assert!(!relevant("Fetch", "/remote.php"));
+        assert!(!relevant("XHR", "/admin/iac/poll"));
     }
 
     #[test]

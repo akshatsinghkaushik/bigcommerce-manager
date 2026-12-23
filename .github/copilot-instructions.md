@@ -2,7 +2,7 @@
 
 # GitHub Copilot
 
-Read [AGENTS.md](AGENTS.md) before working in this repository. It is the
+Read [AGENTS.md](../AGENTS.md) before working in this repository. It is the
 source of truth for build, tests, invariants, model and release rules; this
 file exists only so Copilot finds it.
 

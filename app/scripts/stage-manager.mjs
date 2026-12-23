@@ -31,16 +31,23 @@ if (triple === 'universal-apple-darwin') {
   process.exit(1);
 }
 
-const candidates = [
-  join(root, 'target', triple, 'release', 'bigcommerce-manager'),
-  join(root, 'target', triple, 'release', 'bigcommerce-manager.exe'),
-  join(root, 'target', 'release', 'bigcommerce-manager'),
-  join(root, 'target', 'release', 'bigcommerce-manager.exe'),
-].filter((path) => !triple.startsWith('universal'));
+// An explicit target must use that target's build; only a native build may
+// fall back to the host's own target directory.
+const candidates = triple
+  ? [
+      join(root, 'target', triple, 'release', 'bigcommerce-manager'),
+      join(root, 'target', triple, 'release', 'bigcommerce-manager.exe'),
+    ]
+  : [
+      join(root, 'target', 'release', 'bigcommerce-manager'),
+      join(root, 'target', 'release', 'bigcommerce-manager.exe'),
+    ];
 
 const source = candidates.find((path) => existsSync(path));
 if (!source) {
-  console.error('stage-manager: build the manager first: cargo build --release (repository root)');
+  console.error(triple
+    ? `stage-manager: build the manager for ${triple} first: cargo build --release --target ${triple} (repository root)`
+    : 'stage-manager: build the manager first: cargo build --release (repository root)');
   process.exit(1);
 }
 mkdirSync(join('src-tauri', 'bin'), { recursive: true });

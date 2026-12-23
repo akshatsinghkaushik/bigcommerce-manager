@@ -30,20 +30,54 @@ write() {
 }
 
 pointer() {
-  printf '%s\n\n# %s\n\nRead [AGENTS.md](AGENTS.md) before working in this repository. It is the\nsource of truth for build, tests, invariants, model and release rules; this\nfile exists only so %s finds it.\n\nSkills live in `docs/agents/skills/` and are copied into each client path by\n`scripts/sync-agents.sh`.\n' "$BANNER" "$1" "$2"
+  printf '%s\n\n# %s\n\nRead [AGENTS.md](%s) before working in this repository. It is the\nsource of truth for build, tests, invariants, model and release rules; this\nfile exists only so %s finds it.\n\nSkills live in `docs/agents/skills/` and are copied into each client path by\n`scripts/sync-agents.sh`.\n' "$BANNER" "$1" "$3" "$2"
+}
+
+# Insert the generated banner after a skill's frontmatter, so Cursor and other
+# parsers still see the frontmatter first.
+with_banner() {
+  awk -v banner="$BANNER" '
+    NR == 1 && $0 != "---" { print banner; print "" }
+    NR == 1 && $0 == "---" { front = 1; print; next }
+    front && $0 == "---" { print; print ""; print banner; print ""; front = 0; next }
+    { print }
+  ' "$1"
+}
+
+# Strip a skill's frontmatter for a Cursor rule, which carries its own header.
+without_frontmatter() {
+  awk '
+    NR == 1 && $0 == "---" { front = 1; next }
+    front && $0 == "---" { front = 0; next }
+    !front { print }
+  ' "$1"
 }
 
 # Instruction pointers, one per client that cannot read AGENTS.md by name.
+# The link is relative to the generated file's own folder.
 write CLAUDE.md '@AGENTS.md
 '
-write GEMINI.md "$(pointer "Gemini CLI" "Gemini")"
-write .github/copilot-instructions.md "$(pointer "GitHub Copilot" "Copilot")"
-write .cursor/rules/ai-guidelines.mdc "$(printf '%s\n---\ndescription: Repository rules for this project\nalwaysApply: true\n---\n\n# %s\n\nRead [AGENTS.md](../../AGENTS.md) before working in this repository. It is the\nsource of truth for build, tests, invariants, model and release rules.\n\nSkills live in `docs/agents/skills/`.\n' "$BANNER" "Repository rules")"
+write GEMINI.md "$(pointer "Gemini CLI" "Gemini" "AGENTS.md")"
+write .github/copilot-instructions.md "$(pointer "GitHub Copilot" "Copilot" "../AGENTS.md")"
+write .cursor/rules/ai-guidelines.mdc "---
+description: Repository rules for this project
+alwaysApply: true
+---
+
+$BANNER
+
+# Repository rules
+
+Read [AGENTS.md](../../AGENTS.md) before working in this repository. It is the
+source of truth for build, tests, invariants, model and release rules.
+
+Skills live in \`docs/agents/skills/\`."
 
 # Skills: the canonical file is docs/agents/skills/<name>.md with frontmatter.
 for src in docs/agents/skills/*.md; do
+  [ -f "$src" ] || continue
   name=$(basename "$src" .md)
-  body=$(cat "$src")
+  body=$(with_banner "$src")
   write ".claude/skills/$name/SKILL.md" "$body
 "
   write ".opencode/skills/$name/SKILL.md" "$body
@@ -53,12 +87,32 @@ for src in docs/agents/skills/*.md; do
   # Cursor has rules, not skills: one rule per skill, described so the agent
   # can request it.
   desc=$(sed -n 's/^description: //p' "$src" | head -1 | cut -c1-200)
-  write ".cursor/rules/skill-$name.mdc" "$(printf '%s\n---\ndescription: %s\n---\n\n' "$BANNER" "$desc")
-$body
+  rule_body=$(without_frontmatter "$src")
+  write ".cursor/rules/skill-$name.mdc" "---
+description: $desc
+---
+
+$BANNER
+
+$rule_body
 "
 done
 
 if $check; then
+  # Orphaned copies of a deleted skill are stale too; do not delete in check mode.
+  for dir in .claude/skills .opencode/skills .gemini/skills; do
+    [ -d "$dir" ] || continue
+    for entry in "$dir"/*/SKILL.md; do
+      [ -f "$entry" ] || continue
+      name=$(basename "$(dirname "$entry")")
+      [ -f "docs/agents/skills/$name.md" ] || { echo "stale: $entry"; stale=1; }
+    done
+  done
+  for rule in .cursor/rules/skill-*.mdc; do
+    [ -f "$rule" ] || continue
+    name=$(basename "$rule" .mdc | sed 's/^skill-//')
+    [ -f "docs/agents/skills/$name.md" ] || { echo "stale: $rule"; stale=1; }
+  done
   [ "$stale" = 0 ] || { echo "run scripts/sync-agents.sh"; exit 1; }
   exit 0
 fi

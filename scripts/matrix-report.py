@@ -11,7 +11,6 @@ permission that gates a page instead of listing what a role happened to have.
 import glob
 import json
 import os
-from itertools import combinations
 
 MATRIX = os.path.join(os.path.dirname(__file__), "..", "docs/features/roles/matrix")
 
@@ -29,10 +28,11 @@ def reached(doc):
 
 
 def gating(rows, route):
-    """The smallest permission set that reaches this route.
+    """Every inclusion-minimal permission set that reaches this route.
 
     Sets are compared by inclusion, not size: a configuration that reaches the
-    route with two permissions beats one that reaches it with ten.
+    route with two permissions beats one that reaches it with ten, while two
+    different sets that neither contains the other are both minimal alternatives.
     """
     candidates = []
     for name, doc in rows.items():
@@ -44,10 +44,7 @@ def gating(rows, route):
         candidates.append((len(perms), name, perms))
     if not candidates:
         return None
-    # Several minimal sets of the same size mean the page loads for more than
-    # one permission, and reporting only one of them would be a guess.
-    smallest = min(c[0] for c in candidates)
-    return smallest, sorted({name for size, name, _ in candidates if size == smallest})
+    return sorted({name for _, name, _ in candidates})
 
 
 def main():
@@ -73,21 +70,24 @@ def main():
         out.append(f"| `{name}` | {perms} | {len(reached(doc))} of {len(doc['routes'])} |")
 
     out.append("\n## What gates each route\n")
-    out.append("The smallest permission set that reaches the route, from the measured rows.\n")
+    out.append(
+        "Each inclusion-minimal permission set that reaches the route, from the measured\n"
+        "rows. Alternative sets are separated by `or`; permissions that must be held\n"
+        "together are joined with ` + `.\n"
+    )
     out.append("| Route | Gated by |")
     out.append("| --- | --- |")
     for route in routes:
-        best = gating(rows, route)
-        if not best:
+        names = gating(rows, route)
+        if not names:
             out.append(f"| `{route}` | not reached by any configuration |")
             continue
-        size, names = best
-        if size == 0:
+        sets = [sorted(rows[n]["permissions"]) for n in names]
+        if any(len(perms) == 0 for perms in sets):
             out.append(f"| `{route}` | nothing (loads with every permission off) |")
             continue
-        perms = sorted(set().union(*[set(rows[n]["permissions"]) for n in names]))
-        also = f" (and {len(names) - 1} other minimal set{'s' if len(names) > 2 else ''})" if len(names) > 1 else ""
-        out.append(f"| `{route}` | {', '.join(perms)}{also} |")
+        rendered = [" + ".join(perms) for perms in sets]
+        out.append(f"| `{route}` | {' or '.join(rendered)} |")
 
     out.append("\n## Route by configuration\n")
     header = "| Route | " + " | ".join(rows) + " |"

@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import pathlib
+import select
 import subprocess
 import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BINARY = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "target" / "release" / "bigcommerce-manager"
@@ -40,7 +42,16 @@ def main() -> int:
         process.stdin.write("\n".join(json.dumps(message) for message in MESSAGES) + "\n")
         process.stdin.flush()
         replies = {}
+        deadline = time.monotonic() + 30
         for _ in range(3):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("timed out waiting for MCP replies", file=sys.stderr)
+                return 1
+            ready, _, _ = select.select([process.stdout], [], [], remaining)
+            if not ready:
+                print("timed out waiting for MCP replies", file=sys.stderr)
+                return 1
             line = process.stdout.readline()
             if not line:
                 break

@@ -216,12 +216,22 @@ async fn install_server(op: &OpHandle) -> Result<Value, String> {
     let (suffix, archive) = server_asset(platform()).ok_or_else(|| {
         "llama.cpp publishes no server build for Intel Macs. Install llama.cpp yourself and the app will use it.".to_string()
     })?;
-    let releases: Vec<Value> = reqwest::get(LLAMA_RELEASES)
-        .await
-        .map_err(|e| format!("could not read the llama.cpp releases: {e}"))?
-        .json()
-        .await
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(reqwest::header::USER_AGENT, reqwest::header::HeaderValue::from_static("bigcommerce-manager"));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .default_headers(headers)
+        .build()
         .map_err(|e| e.to_string())?;
+    let response = client
+        .get(LLAMA_RELEASES)
+        .send()
+        .await
+        .map_err(|e| format!("could not read the llama.cpp releases: {e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("the llama.cpp releases answered {}", response.status()));
+    }
+    let releases: Vec<Value> = response.json().await.map_err(|e| e.to_string())?;
     let (tag, url) = pick_server_asset(&releases, suffix).ok_or("no llama.cpp release carries a server for this platform")?;
     let name = format!("llama-{tag}.{suffix}");
     let archive_path = llama::data_dir().join(&name);
@@ -254,6 +264,12 @@ fn make_executable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// A path inside a single-quoted PowerShell string. An apostrophe is written
+/// as two apostrophes, so a user directory such as `O'Connor` stays intact.
+fn powershell_quote(path: &Path) -> String {
+    path.display().to_string().replace('\'', "''")
+}
+
 /// Unpack with the platform tool: `tar` and `unzip` on unix, PowerShell on
 /// Windows. Both are present by default, and neither needs a crate.
 fn unpack(archive: Archive, path: &Path, target: &Path) -> Result<(), String> {
@@ -262,8 +278,8 @@ fn unpack(archive: Archive, path: &Path, target: &Path) -> Result<(), String> {
         Archive::Zip if cfg!(windows) => std::process::Command::new("powershell")
             .args(["-NoProfile", "-Command", &format!(
                 "Expand-Archive -Force -Path '{}' -DestinationPath '{}'",
-                path.display(),
-                target.display()
+                powershell_quote(path),
+                powershell_quote(target)
             )])
             .status(),
         Archive::Zip => std::process::Command::new("unzip").arg("-qo").arg(path).arg("-d").arg(target).status(),
@@ -279,7 +295,7 @@ fn unpack(archive: Archive, path: &Path, target: &Path) -> Result<(), String> {
 mod tests {
     use serde_json::json;
 
-    use super::{pick_server_asset, server_asset, Archive};
+    use super::{pick_server_asset, powershell_quote, server_asset, Archive};
 
     fn release(tag: &str, assets: &[(&str, &str)]) -> serde_json::Value {
         json!({
@@ -314,6 +330,12 @@ mod tests {
         let releases = [release("v9.9.9", &[("nightly-tag.txt", "https://example.test/nightly-tag.txt")])];
         assert!(pick_server_asset(&releases, "bin-macos-arm64.tar.gz").is_none());
         assert!(pick_server_asset(&[], "bin-macos-arm64.tar.gz").is_none());
+    }
+
+    #[test]
+    fn powershell_paths_escape_apostrophes_and_leave_other_paths_alone() {
+        assert_eq!(powershell_quote(std::path::Path::new("/tmp/plain/a.zip")), "/tmp/plain/a.zip");
+        assert_eq!(powershell_quote(std::path::Path::new("C:\\Users\\O'Connor\\a.zip")), "C:\\Users\\O''Connor\\a.zip");
     }
 
     #[test]

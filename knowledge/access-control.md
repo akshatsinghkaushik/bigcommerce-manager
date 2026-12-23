@@ -42,8 +42,10 @@ staff accounts, roles, API accounts, and store settings.
 
 Named permission sets an administrator builds under Settings > Staff accounts >
 User roles. A custom role with products: modify and orders: view gets a control
-panel with exactly those sections and no others. Two custom roles with the same
-name are still different roles; match on the role id, not the label.
+panel whose permission-gated sections are those and no others; pages that load
+without any permissions (the Settings landing page and the app marketplace)
+still load for every account. Two custom roles with the same name are still
+different roles; match on the role id, not the label.
 
 ## Permission sets worth knowing
 

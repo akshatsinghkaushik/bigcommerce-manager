@@ -62,11 +62,22 @@ impl Chats {
     /// The saved chats. A missing or unreadable file starts afresh, and an
     /// unreadable one is kept aside so nothing is lost by saving over it.
     pub fn load(root: &Path) -> Self {
-        let Ok(raw) = std::fs::read_to_string(file(root)) else { return Self::default() };
+        let path = file(root);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            // Only a missing file is a fresh start; anything else unreadable
+            // (bad UTF-8, a temporary read error) is kept aside before saving
+            // over it.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Self::default(),
+            Err(_) => {
+                let _ = std::fs::rename(&path, root.join("chats.unreadable.json"));
+                return Self::default();
+            }
+        };
         match serde_json::from_str::<Chats>(&raw) {
             Ok(chats) if !chats.chats.is_empty() => chats,
             _ => {
-                let _ = std::fs::rename(file(root), root.join("chats.unreadable.json"));
+                let _ = std::fs::rename(&path, root.join("chats.unreadable.json"));
                 Self::default()
             }
         }
@@ -231,6 +242,18 @@ mod tests {
         let chats = Chats::load(&root);
         assert_eq!(chats.active_id(), 1);
         assert_eq!(std::fs::read_to_string(root.join("chats.unreadable.json")).unwrap(), "not json");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_that_is_not_utf8_is_also_kept_aside() {
+        let root = scratch("not-utf8");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("chats.json"), [0xff, 0xfe, 0x00]).unwrap();
+        let chats = Chats::load(&root);
+        assert_eq!(chats.active_id(), 1);
+        assert!(!root.join("chats.json").exists());
+        assert_eq!(std::fs::read(root.join("chats.unreadable.json")).unwrap(), vec![0xff, 0xfe, 0x00]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

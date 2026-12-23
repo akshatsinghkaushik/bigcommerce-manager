@@ -2,6 +2,7 @@
 //! restart. Each carries its progress and its own log lines, so the window can
 //! show what is happening and what happened before.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -89,18 +90,31 @@ impl OpHandle {
 pub struct Ops {
     next_id: AtomicU64,
     notify: Arc<Notify>,
+    /// Operations started by this process, which are live rather than interrupted.
+    live: Arc<Mutex<HashSet<u64>>>,
 }
 
 impl Ops {
     pub fn new(notify: impl Fn(&Op) + Send + Sync + 'static) -> Self {
-        Self { next_id: AtomicU64::new(0), notify: Arc::new(notify) }
+        Self { next_id: AtomicU64::new(0), notify: Arc::new(notify), live: Arc::new(Mutex::new(HashSet::new())) }
+    }
+
+    /// The newest state of each recorded operation, keeping this process's
+    /// running operations live instead of reporting them as interrupted.
+    pub fn history(&self, root: &Path) -> Vec<Op> {
+        let live: Vec<u64> = self.live.lock().map(|set| set.iter().copied().collect()).unwrap_or_default();
+        load_keeping(root, &live)
     }
 
     /// Open a record and report it at once, so the window shows the work
     /// before the first byte moves.
     pub fn begin(&self, kind: &str, title: &str) -> OpHandle {
+        let id = unique_id(&self.next_id);
+        if let Ok(mut live) = self.live.lock() {
+            live.insert(id);
+        }
         let op = Op {
-            id: unique_id(&self.next_id),
+            id,
             kind: kind.to_string(),
             title: title.to_string(),
             state: RUNNING.to_string(),
@@ -139,19 +153,28 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// Append one line per change, so a quit halfway through loses nothing.
+static LOG_LOCK: Mutex<()> = Mutex::new(());
+
+/// Append one line per change, so a quit halfway through loses nothing. Each
+/// record is written in one call under a lock, so two operations cannot join
+/// their lines together.
 pub fn record(root: &Path, op: &Op) {
     let Ok(line) = serde_json::to_string(op) else { return };
     let _ = std::fs::create_dir_all(root);
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path(root)) else { return };
     use std::io::Write as _;
-    let _ = writeln!(file, "{line}");
+    let _ = file.write_all(format!("{line}\n").as_bytes());
 }
 
 /// The newest state of each recorded operation, oldest first. An operation
 /// that was still running when the app last quit never finished, so it is
 /// shown as interrupted rather than as still working.
 pub fn load(root: &Path) -> Vec<Op> {
+    load_keeping(root, &[])
+}
+
+fn load_keeping(root: &Path, live: &[u64]) -> Vec<Op> {
     let Ok(raw) = std::fs::read_to_string(log_path(root)) else { return Vec::new() };
     let mut ops: Vec<Op> = Vec::new();
     let mut seen: Vec<u64> = Vec::new();
@@ -163,7 +186,9 @@ pub fn load(root: &Path) -> Vec<Op> {
         }
         seen.push(op.id);
         ops.push(match op.state.as_str() {
-            RUNNING => Op { state: INTERRUPTED.to_string(), message: Some("the app quit before this finished".to_string()), ..op },
+            RUNNING if !live.contains(&op.id) => {
+                Op { state: INTERRUPTED.to_string(), message: Some("the app quit before this finished".to_string()), ..op }
+            }
             _ => op,
         });
     }
@@ -172,13 +197,27 @@ pub fn load(root: &Path) -> Vec<Op> {
     ops.split_off(stale)
 }
 
+/// Rewrite the log with only the newest state of each kept operation, so the
+/// file does not grow forever with repeated progress records.
+pub fn prune(root: &Path) {
+    let ops = load(root);
+    if ops.is_empty() {
+        return;
+    }
+    let data: String = ops.iter().filter_map(|op| serde_json::to_string(op).ok()).map(|line| format!("{line}\n")).collect();
+    let tmp = root.join("operations.jsonl.part");
+    if std::fs::create_dir_all(root).is_ok() && std::fs::write(&tmp, data).is_ok() {
+        let _ = std::fs::rename(tmp, log_path(root));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
 
-    use super::{load, record, Ops};
+    use super::{load, prune, record, Ops};
 
     struct Scratch(PathBuf);
 
@@ -278,6 +317,38 @@ mod tests {
         let loaded = load(&scratch.0);
         let titles: Vec<String> = loaded.iter().map(|o| o.title.clone()).collect();
         assert_eq!(titles, ["From the first session".to_string(), "From the second session".to_string()]);
+    }
+
+    #[test]
+    fn an_operation_started_by_this_process_stays_running_in_the_history() {
+        let scratch = Scratch::new("live-history");
+        let ops = ops_in(&scratch);
+        let started = ops.begin("download", "Qwen3.5 4B");
+        assert_eq!(started.op.lock().unwrap().title, "Qwen3.5 4B");
+        let live = ops.history(&scratch.0);
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].state, "running");
+        // A fresh process sees the same record as interrupted.
+        assert_eq!(load(&scratch.0)[0].state, "interrupted");
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_state_of_each_operation() {
+        let scratch = Scratch::new("prune");
+        let ops = ops_in(&scratch);
+        let op = ops.begin("download", "Qwen3.5 4B");
+        op.progress(1, Some(10));
+        op.line("info", "one");
+        op.line("info", "two");
+        op.finish("done", "ready");
+        let lines_before = std::fs::read_to_string(super::log_path(&scratch.0)).unwrap().lines().count();
+        assert!(lines_before > 1, "the log should start with several records");
+        prune(&scratch.0);
+        let lines_after = std::fs::read_to_string(super::log_path(&scratch.0)).unwrap().lines().count();
+        assert_eq!(lines_after, 1);
+        let loaded = load(&scratch.0);
+        assert_eq!(loaded[0].state, "done");
+        assert_eq!(loaded[0].message.as_deref(), Some("ready"));
     }
 
     #[test]

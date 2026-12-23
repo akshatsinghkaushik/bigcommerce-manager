@@ -37,6 +37,7 @@ pub struct Session {
     steps: usize,
     started: String,
     keep_frames: bool,
+    reserved: Option<u64>,
 }
 
 impl Session {
@@ -55,6 +56,7 @@ impl Session {
             steps: 0,
             started,
             keep_frames: config::load().map(|c| c.keep_frames).unwrap_or(false),
+            reserved: None,
         })
     }
 
@@ -76,11 +78,31 @@ impl Session {
             steps,
             started,
             keep_frames: config::load().map(|c| c.keep_frames).unwrap_or(false),
+            reserved: None,
         })
     }
 
-    pub fn next_seq(&self) -> u64 {
-        self.seq + 1
+    /// Reserve the next action number in the shared audit file, before a
+    /// screenshot name or audit line is built from it. Two processes sharing
+    /// one run therefore never write the same number.
+    pub fn next_seq(&mut self) -> u64 {
+        if let Some(n) = self.reserved {
+            return n;
+        }
+        let dir = self.dir.clone();
+        let lock = RunLock::acquire(&dir);
+        let mut n = self.seq.max(max_audit_seq(&dir)).max(max_reserved(&dir)) + 1;
+        loop {
+            let marker = dir.join(format!(".seq-{n}"));
+            if OpenOptions::new().write(true).create_new(true).open(&marker).is_ok() {
+                break;
+            }
+            n += 1;
+        }
+        drop(lock);
+        self.seq = n;
+        self.reserved = Some(n);
+        n
     }
 
     pub fn info(&self) -> Value {
@@ -94,13 +116,21 @@ impl Session {
     }
 
     /// Append one tool call, with the screenshot already taken by the caller.
+    /// The sequence number is taken from the shared audit file under a lock,
+    /// so processes that share a run cannot write the same number.
     pub fn event(&mut self, ev: Event, shot: Option<String>) -> Result<()> {
-        self.seq += 1;
+        let dir = self.dir.clone();
+        let lock = RunLock::acquire(&dir);
+        let seq = match self.reserved.take() {
+            Some(n) => n,
+            None => self.seq.max(max_audit_seq(&dir)).max(max_reserved(&dir)) + 1,
+        };
+        self.seq = seq;
         if shot.is_some() {
             self.steps += 1;
         }
         let line = json!({
-            "seq": self.seq,
+            "seq": seq,
             "at": iso_now(),
             "ms": ev.ms,
             "tool": ev.tool,
@@ -116,7 +146,10 @@ impl Session {
             "undo": ev.undo,
             "reverts": ev.reverts,
         });
-        append_line(&self.dir.join("audit.jsonl"), &line.to_string())
+        let result = append_line(&dir.join("audit.jsonl"), &line.to_string());
+        let _ = fs::remove_file(dir.join(format!(".seq-{seq}")));
+        drop(lock);
+        result
     }
 
     pub fn save_refs(&self, refs: &[Value]) -> Result<()> {
@@ -196,7 +229,7 @@ impl Session {
     }
 
     /// Frames -> mp4, each frame held until the next one was taken.
-    fn build_video(&self) -> Option<PathBuf> {
+    fn build_video(&self, ffmpeg: &Path) -> Option<PathBuf> {
         let raw = fs::read_to_string(self.dir.join("frames.jsonl")).ok()?;
         let mut present: Vec<(String, u64)> = Vec::new();
         for line in raw.lines().filter(|l| !l.trim().is_empty()) {
@@ -228,7 +261,7 @@ impl Session {
         let list_path = self.dir.join("frames.txt");
         fs::write(&list_path, list).ok()?;
         let out = self.dir.join("video.mp4");
-        let status = std::process::Command::new("ffmpeg")
+        let status = std::process::Command::new(ffmpeg)
             .args([
                 "-y",
                 "-f",
@@ -409,14 +442,14 @@ p.muted{{color:var(--mut);font-size:.85rem}}
 
     pub fn stop(&self, store: &str) -> Result<Value> {
         let ffmpeg = ffmpeg_path();
-        let video = if ffmpeg.is_some() { self.build_video() } else { None };
+        let video = ffmpeg.as_deref().and_then(|path| self.build_video(path));
         let markdown = self.dir.join("report.md");
         fs::write(&markdown, self.markdown(store, video.is_some()))?;
         let report = self.build_report(store, video.is_some())?;
         Ok(json!({
             "dir": self.dir.to_string_lossy(),
-            "video": video.map(|v| v.to_string_lossy().to_string()),
-            "videoCommand": if ffmpeg.is_none() { Some(ffmpeg_install_hint()) } else { None },
+            "video": video.as_ref().map(|v| v.to_string_lossy().to_string()),
+            "videoCommand": if video.is_none() { Some(ffmpeg_install_hint()) } else { None },
             "report": report.to_string_lossy(),
             "markdown": markdown.to_string_lossy(),
             "events": self.seq,
@@ -547,6 +580,68 @@ fn append_line(file: &Path, line: &str) -> Result<()> {
     Ok(())
 }
 
+/// A cross-process lock on one run folder, made with an exclusive create so it
+/// needs no extra dependency. A lock left by a killed process is cleared after
+/// a few seconds.
+struct RunLock {
+    path: PathBuf,
+}
+
+impl RunLock {
+    fn acquire(dir: &Path) -> Option<Self> {
+        let path = dir.join(".audit.lock");
+        let started = std::time::Instant::now();
+        let mut removed_stale = false;
+        loop {
+            if OpenOptions::new().write(true).create_new(true).open(&path).is_ok() {
+                return Some(Self { path });
+            }
+            let elapsed = started.elapsed();
+            if elapsed > std::time::Duration::from_secs(3) && !removed_stale {
+                let _ = fs::remove_file(&path);
+                removed_stale = true;
+            }
+            if elapsed > std::time::Duration::from_secs(10) {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn max_audit_seq(dir: &Path) -> u64 {
+    fs::read_to_string(dir.join("audit.jsonl"))
+        .map(|raw| {
+            raw.lines()
+                .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                .filter_map(|v| v.get("seq").and_then(Value::as_u64))
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+fn max_reserved(dir: &Path) -> u64 {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(|e| e.ok())
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    name.strip_prefix(".seq-").and_then(|n| n.parse::<u64>().ok())
+                })
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
 fn count_lines(file: &Path) -> u64 {
     fs::read_to_string(file)
         .map(|raw| raw.lines().filter(|l| !l.trim().is_empty()).count() as u64)
@@ -604,6 +699,10 @@ pub fn load_last_url() -> Option<String> {
     let url = fs::read_to_string(last_url_path()).ok()?;
     let url = url.trim().to_string();
     if url.is_empty() || url.starts_with("about:") { None } else { Some(url) }
+}
+
+pub fn clear_last_url() {
+    let _ = fs::remove_file(last_url_path());
 }
 
 pub fn clear_pointer() {
@@ -693,12 +792,25 @@ pub fn ffmpeg_path() -> Option<std::path::PathBuf> {
         let path = std::path::PathBuf::from(path);
         return path.exists().then_some(path);
     }
-    let out = std::process::Command::new("which").arg("ffmpeg").output().ok()?;
-    if !out.status.success() {
-        return None;
+    let finder = if cfg!(target_os = "windows") { "where" } else { "which" };
+    if let Ok(out) = std::process::Command::new(finder).arg("ffmpeg").output()
+        && out.status.success()
+    {
+        let path = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string();
+        if !path.is_empty() {
+            return Some(std::path::PathBuf::from(path));
+        }
     }
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() { None } else { Some(std::path::PathBuf::from(path)) }
+    // A winget install updates the user PATH, but this process keeps the old
+    // one; look where winget links its tools.
+    #[cfg(target_os = "windows")]
+    if let Ok(base) = std::env::var("LOCALAPPDATA") {
+        let candidate = std::path::PathBuf::from(base).join("Microsoft/WinGet/Links/ffmpeg.exe");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// The exact command for this machine, so a missing video is one paste away.

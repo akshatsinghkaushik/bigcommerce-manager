@@ -5,6 +5,16 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Ollama Cloud models whose tool support is unknown are disabled.** A cloud
+  model is only selectable when its capabilities say it can call tools, and the
+  row explains why when they do not.
+  ![Ollama models with an unknown-tool cloud model disabled](docs/media/changelog/ollama.gif)
+
+- **Fixes from the whole-app CodeRabbit review.** The manager, the app, the
+  scripts and the docs now handle browser and model timeouts, stale shadow
+  refs, exact reverts and confirmations, network auditing, safe downloads and
+  report exit codes as the review required. (no visible change)
+
 - **Ollama models work alongside llama.cpp.** Settings lists the models already
   set up in Ollama on this computer, and the models on Ollama Cloud once a key
   is saved. Picking one uses it for chat without downloading or loading
@@ -19,7 +29,8 @@ Notable changes, newest first. Format loosely follows
 
 - **The MCP tour GIF has no blank band.** Its frame now follows the page
   screenshot's shape, and the sample recorder waits for the page content
-  instead of cutting the loading spinner. (docs only)
+  instead of cutting the loading spinner.
+  ![The MCP tour without a blank band](docs/media/changelog/mcp-tour.gif)
 
 - **Every model on offer does every operation.** Each one is run through each
   operation 15 times against a local copy of the control panel, with every
@@ -36,15 +47,17 @@ Notable changes, newest first. Format loosely follows
   (no visible change)
 
 - **Model rows carry no test labels.** They show size and licence, since all of
-  them have to pass the same tests. (Shown in the clip above.)
+  them have to pass the same tests.
+  ![Choosing a model](docs/media/changelog/models.gif)
 
 - **The title bar lines up with the window buttons.** On macOS it is now 28px,
-  so the logo and name sit level with the close and minimise buttons. (too small
-  to show: a 16px height change)
+  so the logo and name sit level with the close and minimise buttons.
+  ![The window with its title bar](docs/media/changelog/app-tour.gif)
 
 - **The README shows the app and the MCP server.** A GIF of each is at the top,
   and the text is much shorter.
-  ![An agent's tool calls beside the pages they open](docs/media/mcp-tour.gif)
+  ![The app on fixed data](docs/media/changelog/app-tour.gif)
+  ![An agent's tool calls beside the pages they open](docs/media/changelog/mcp-tour.gif)
 
 - **Docs are tables, diagrams and GIFs.** The long paragraphs are gone, and the
   docs skill asks for this shape from now on. (no visible change in the app)
@@ -60,7 +73,7 @@ Notable changes, newest first. Format loosely follows
 
 - **State colours.** Active, connected and done are blue-violet. Signed out, not
   loaded and not set up are grey. Failures stay red.
-  ![The window with the state colours](docs/media/app/app-tour.gif)
+  ![The window with the state colours](docs/media/changelog/app-tour.gif)
 
 - **The agent checks itself on risky calls.** It cannot click to undo something,
   revert without being asked, or click a delete or publish button before you
@@ -72,14 +85,14 @@ Notable changes, newest first. Format loosely follows
 - **The store, connection and model moved to a status bar.** They sit at the
   bottom of the window as plain text, without pill borders, and the title bar
   holds only the logo and name.
-  ![The window with its status bar](docs/media/app/app-tour.gif)
+  ![The window with its status bar](docs/media/changelog/app-tour.gif)
 
 ## [0.3.0] - 2026-12-22
 
 - **The app has the B2B Edition look.** The icon, the title bar logo and the
   colours now use the dark version of the B2B Edition mark: a blue to teal
   gradient on near black, with blue buttons. Warnings stay amber.
-  ![The app in the new colours](docs/media/app/app-tour.gif)
+  ![The app in the new colours](docs/media/changelog/app-tour.gif)
 
 - **The run report matches the app.** `report.html` is dark, carries the logo and
   uses the same colours. It no longer switches to a light page.

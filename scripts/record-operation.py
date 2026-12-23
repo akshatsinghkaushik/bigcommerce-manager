@@ -62,11 +62,14 @@ class Manager:
                 raise SystemExit("the manager exited")
             reply = json.loads(line)
             if reply.get("id") == 1:
-                return reply.get("result", {})
+                if "error" in reply:
+                    raise SystemExit(f"the manager returned an error: {json.dumps(reply['error'])[:200]}")
+                return reply.get("result") or {}
 
     def call(self, name: str, args: dict) -> tuple[bool, str]:
         result = self.rpc("tools/call", {"name": name, "arguments": args})
-        text = result.get("content", [{}])[0].get("text", "")
+        content = result.get("content") or [{}]
+        text = content[0].get("text", "") if content else ""
         return not result.get("isError", False), text
 
     def close(self) -> None:
@@ -101,8 +104,11 @@ def main() -> int:
     manager = Manager(record=not dry)
     started = time.monotonic()
     settled = 0.0
+    failed = False
     for tool, arguments in calls:
         ok, text = manager.call(tool, arguments)
+        if not ok:
+            failed = True
         print(f"{'ok  ' if ok else 'FAIL'} {tool} {json.dumps(arguments)[:90]}: {text.splitlines()[0][:110] if text else ''}")
         # The page keeps painting after a call ends. Waiting lets the recording
         # hold the settled page, which is the part worth showing.
@@ -114,7 +120,12 @@ def main() -> int:
         print(f"  #{line.get('seq')} {line.get('tool')}: {(line.get('summary') or line.get('error') or '')[:90]}")
     if dry:
         manager.close()
-        return 0
+        return 1 if failed else 0
+    if failed:
+        manager.call("bc_session", {"action": "stop"})
+        manager.close()
+        print("a requested call failed; the run was not turned into a GIF", flush=True)
+        return 1
     _, stopped = manager.call("bc_session", {"action": "stop"})
     manager.close()
     folder = json.loads(stopped).get("dir") if stopped.strip().startswith("{") else None
@@ -126,8 +137,9 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as scratch:
         local = Path(scratch) / "video.mp4"
         shutil.copy(video, local)
-        shutil.rmtree(folder)
         to_gif(local, target, settled)
+    # Keep the original run until the GIF conversion has succeeded.
+    shutil.rmtree(folder)
     print(f"{target.relative_to(ROOT)} {target.stat().st_size // 1024} KB")
     return 0
 

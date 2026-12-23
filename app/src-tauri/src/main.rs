@@ -109,7 +109,8 @@ fn describe_ollama(app: &App, ollama: &Value) -> Option<Value> {
     };
     let found = side["models"].as_array().and_then(|list| list.iter().find(|m| m["id"] == name));
     let bytes = found.and_then(|m| m["bytes"].as_u64()).unwrap_or(0);
-    let tools = found.and_then(|m| m["tools"].as_bool()).unwrap_or(provider == models::Provider::OllamaCloud);
+    // Unknown stays null, so the window can say tool support is not known.
+    let tools = found.and_then(|m| m["tools"].as_bool());
     Some(json!({
         "id": id,
         "name": name,
@@ -157,7 +158,7 @@ async fn model_status_now(app: &App) -> Value {
     status
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn boot(state: State<'_, App>) -> Value {
     mcp::refresh_copy();
     let binary = mcp::manager_binary();
@@ -176,7 +177,7 @@ fn boot(state: State<'_, App>) -> Value {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_tools(state: State<'_, App>) -> Result<Value, String> {
     let tools = state.manager.with(|m| m.tools())??;
     Ok(json!(tools
@@ -189,7 +190,7 @@ fn mcp_tools(state: State<'_, App>) -> Result<Value, String> {
         .collect::<Vec<_>>()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mcp_call(name: String, args: Option<Value>, state: State<'_, App>) -> Value {
     match state.manager.with(|m| m.call(&name, args.unwrap_or(json!({})))) {
         Ok(Ok(text)) => json!({ "ok": true, "text": text }),
@@ -216,6 +217,9 @@ fn recorded(state: &App) -> (String, u64) {
 
 #[tauri::command]
 async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, String> {
+    // Reset before anything that can wait, so a stop pressed during the wait
+    // is not cleared by this turn.
+    state.stop.store(false, std::sync::atomic::Ordering::SeqCst);
     let (chat, mut history) = with_chats(&state, |chats| {
         let id = chats.active_id();
         chats.say(id, "user", &text);
@@ -223,9 +227,11 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
     })?;
     let (run_before, last_before) = recorded(&state);
     let mine: Vec<u64> = with_chats(&state, |chats| {
-        chats.active().actions.iter().filter(|a| a.run == run_before).map(|a| a.seq).collect()
+        chats
+            .get_mut(chat)
+            .map(|chat| chat.actions.iter().filter(|a| a.run == run_before).map(|a| a.seq).collect())
+            .unwrap_or_default()
     })?;
-    state.stop.store(false, std::sync::atomic::Ordering::SeqCst);
     let target = models::ChatTarget::active(&state.models);
     let result = agent::run_turn(&state.manager, &target, &mut history, &text, &state.turn, &state.stop, Some(&mine)).await;
 
@@ -255,12 +261,12 @@ async fn agent_message(text: String, state: State<'_, App>) -> Result<Value, Str
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn chats_list(state: State<'_, App>) -> Result<Value, String> {
     with_chats(&state, |chats| chats.summary())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn chat_create(state: State<'_, App>) -> Result<Value, String> {
     with_chats(&state, |chats| {
         chats.create();
@@ -268,13 +274,13 @@ fn chat_create(state: State<'_, App>) -> Result<Value, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn chat_select(id: u64, state: State<'_, App>) -> Result<Value, String> {
     with_chats(&state, |chats| chats.select(id).map(|()| chats.summary()))?
 }
 
 /// The current chat's actions, and the run that can still be reverted.
-#[tauri::command]
+#[tauri::command(async)]
 fn chat_actions(state: State<'_, App>) -> Result<Value, String> {
     let actions = with_chats(&state, |chats| chats.active().actions.clone())?;
     let lines = chats::lines_of(&actions, |run| live::lines(std::path::Path::new(run)));
@@ -283,7 +289,7 @@ fn chat_actions(state: State<'_, App>) -> Result<Value, String> {
 }
 
 /// Revert one action of the current chat, and count the revert as that chat's.
-#[tauri::command]
+#[tauri::command(async)]
 fn chat_revert(seq: u64, state: State<'_, App>) -> Result<Value, String> {
     let (run_before, last_before) = recorded(&state);
     let answer = state.manager.with(|m| m.call("bc_revert", json!({ "seq": seq })))?;
@@ -302,9 +308,14 @@ fn chat_revert(seq: u64, state: State<'_, App>) -> Result<Value, String> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn store_set(store: String, state: State<'_, App>) -> Result<Value, String> {
-    let store = store.trim().trim_start_matches("https://").trim_end_matches('/').to_string();
+    let store = store
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_string();
     if store.is_empty() {
         return Err("Enter the store address first".to_string());
     }
@@ -314,7 +325,7 @@ fn store_set(store: String, state: State<'_, App>) -> Result<Value, String> {
 }
 
 /// `open` brings up a window for a person to sign in; `done` checks the result.
-#[tauri::command]
+#[tauri::command(async)]
 fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
     let signed_in = action == "done";
     let result = state.manager.with(|m| m.call("bc_login", json!({ "action": action })));
@@ -326,7 +337,7 @@ fn login(action: String, state: State<'_, App>) -> Result<Value, String> {
     Ok(json!({ "signedIn": signed, "message": message }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn turn_state(state: State<'_, App>) -> Value {
     let mut turn = state.turn.snapshot();
     turn["stopping"] = json!(state.stop.load(std::sync::atomic::Ordering::SeqCst));
@@ -334,22 +345,22 @@ fn turn_state(state: State<'_, App>) -> Value {
 }
 
 /// Ask the running turn to stop. The action in flight finishes first.
-#[tauri::command]
+#[tauri::command(async)]
 fn agent_cancel(state: State<'_, App>) {
     state.stop.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn live_state() -> Value {
     live::state()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn artifacts() -> Value {
     live::artifacts()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn run_text(name: String) -> Result<String, String> {
     live::run_text(&name)
 }
@@ -383,15 +394,18 @@ async fn model_start(app: AppHandle, state: State<'_, App>) -> Result<Value, Str
     if models::ollama_target(&state.models.active_id()).is_some() {
         let status = model_status_now(&state).await;
         let reachable = status["active"]["reachable"].as_bool().unwrap_or(false);
-        let tools = status["active"]["tools"].as_bool().unwrap_or(true);
+        let tools = status["active"]["tools"].as_bool();
+        let name = status["active"]["name"].as_str().unwrap_or("this model");
         let message = if !reachable {
             status["active"]["error"].as_str().unwrap_or("Ollama is not reachable").to_string()
-        } else if !tools {
-            format!("{} does not support tools", status["active"]["name"].as_str().unwrap_or("this model"))
+        } else if tools == Some(false) {
+            format!("{name} does not support tools")
+        } else if tools.is_none() {
+            format!("{name} does not report tool support, so the agent cannot use it. Refresh the model list and try again.")
         } else {
             "Served by Ollama; nothing to load".to_string()
         };
-        return Ok(json!({ "ok": reachable && tools, "message": message, "status": status }));
+        return Ok(json!({ "ok": reachable && tools == Some(true), "message": message, "status": status }));
     }
     let entry = active_model(&state)?;
     if !state.models.is_present(entry) {
@@ -452,7 +466,7 @@ async fn ollama_refresh(state: State<'_, App>) -> Result<Value, String> {
     Ok(model_status_now(&state).await)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn deps_status() -> Value {
     deps::status()
 }
@@ -499,12 +513,12 @@ async fn update_install(state: State<'_, App>) -> Result<Value, String> {
     std::process::exit(0)
 }
 
-#[tauri::command]
-fn ops_history() -> Value {
-    json!(ops::load(&llama::data_dir()))
+#[tauri::command(async)]
+fn ops_history(state: State<'_, App>) -> Value {
+    json!(state.ops.history(&llama::data_dir()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_path(path: String) -> Result<(), String> {
     let open = if cfg!(target_os = "macos") {
         ("open", vec![path])
@@ -518,6 +532,7 @@ fn open_path(path: String) -> Result<(), String> {
 
 fn new_app(handle: AppHandle) -> App {
     let root = llama::data_dir();
+    ops::prune(&root);
     App {
         manager: mcp::Manager::new(mcp::manager_binary()),
         model: llama::Model::new(handle.clone()),

@@ -42,6 +42,10 @@ const mock = {
   turn: null,
 };
 
+// The next action number, counting both the base lines and every revert, so
+// sequences never collide.
+const nextMockSeq = () => Math.max(5, ...mock.extra.map((line) => line.seq || 0)) + 1;
+
 const CATALOG = [
   { id: 'qwen2.5-7b-instruct', name: 'Qwen2.5 7B Instruct', bytes: 4683074240, licence: 'Apache 2.0', note: 'A local model.', present: true, sizeBytes: 4683074240 },
   { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', bytes: 2740937888, licence: 'Apache 2.0', note: 'A local model.', present: true, sizeBytes: 2740937888 },
@@ -58,6 +62,7 @@ const OLLAMA_LOCAL = [
 const OLLAMA_CLOUD = [
   { id: 'deepseek-v4.1-flash:1214', name: 'deepseek-v4.1-flash:1214', tools: true },
   { id: 'glm-5.4', name: 'glm-5.4', tools: true },
+  { id: 'capability-unknown', name: 'capability-unknown', tools: null },
 ];
 const mockOllama = () => ({
   local: {
@@ -81,7 +86,8 @@ const mockActiveModel = () => {
   if (local) {
     return { ...local, id, provider: 'ollama-local', providerLabel: 'Ollama on this computer', sizeBytes: local.bytes, licence: '', note: 'Served by Ollama on this computer.', present: true, reachable: ollama.local.reachable, error: ollama.local.error };
   }
-  const cloud = id.startsWith('ollama-cloud:') ? { id: id.slice('ollama-cloud:'.length), name: id.slice('ollama-cloud:'.length), tools: true } : null;
+  const cloudId = id.startsWith('ollama-cloud:') ? id.slice('ollama-cloud:'.length) : null;
+  const cloud = cloudId !== null ? (OLLAMA_CLOUD.find((m) => m.id === cloudId) || { id: cloudId, name: cloudId, tools: null }) : null;
   if (cloud) {
     return { ...cloud, id, provider: 'ollama-cloud', providerLabel: 'Ollama Cloud', bytes: 0, sizeBytes: 0, parameterSize: '', quantization: '', licence: '', note: 'Served by Ollama Cloud.', present: true, reachable: ollama.cloud.reachable, error: ollama.cloud.error };
   }
@@ -207,7 +213,7 @@ const mockInvoke = async (name, args = {}) => {
   if (name === 'turn_state') return JSON.parse(JSON.stringify(mock.turn || { running: false, thinking: false, calls: [], stopping: false }));
   if (name === 'agent_cancel') { mock.turn = { ...mock.turn, stopping: true }; return null; }
   if (name === 'chat_revert') {
-    const seq = 6 + mock.extra.length;
+    const seq = nextMockSeq();
     args = { args };
     const target = mockLines().find((line) => line.seq === args.args.seq);
     const undo = target?.undo ? { ...target.undo, before: target.undo.after, after: target.undo.before } : undefined;
@@ -247,7 +253,7 @@ const mockInvoke = async (name, args = {}) => {
         mock.turn = { ...mock.turn, thinking: false, calls: [...mock.turn.calls, { ...CALLS[index], ok: true }] };
         const call = CALLS[index];
         mock.extra.push({
-          seq: 5 + mock.extra.filter((line) => line.tool !== 'revert').length + 1,
+          seq: nextMockSeq(),
           at: '2026-12-22T10:01:00Z',
           tool: call.tool.replace(/^bc_/, ''),
           args: call.args,
@@ -274,7 +280,7 @@ const mockInvoke = async (name, args = {}) => {
     };
   }
   if (name === 'store_set') {
-    mock.store = `https://${args.store.replace(/^https:\/\//, '').replace(/\/+$/, '')}`;
+    mock.store = `https://${String(args.store).trim().replace(/^https:\/\//, '').replace(/^http:\/\//, '').replace(/\/+$/, '')}`;
     return { store: mock.store.replace(/^https:\/\//, '') };
   }
   if (name === 'login') {
@@ -295,14 +301,18 @@ const mockInvoke = async (name, args = {}) => {
   if (name === 'model_start') {
     const entry = mockActiveModel();
     if (entry.provider !== 'llama.cpp') {
-      return { ok: Boolean(entry.reachable) && entry.tools !== false, message: entry.tools === false ? `${entry.name} does not support tools` : 'Served by Ollama; nothing to load', status: mockStatus() };
+      const message = entry.tools === false
+        ? `${entry.name} does not support tools`
+        : entry.tools == null ? `${entry.name} does not report tool support, so the agent cannot use it. Refresh the model list and try again.` : 'Served by Ollama; nothing to load';
+      return { ok: Boolean(entry.reachable) && entry.tools === true, message, status: mockStatus() };
     }
     const id = mock.ops.length + 1;
-    mock.ops.push({ id, kind: 'model', title: `Load ${entry.name}`, state: 'running', seen: 0, total: null, lines: [], started: 1, finished: null, message: null });
+    const op = { id, kind: 'model', title: `Load ${entry.name}`, state: 'running', seen: 0, total: null, lines: [], started: 1, finished: null, message: null };
+    mock.ops.push(op);
     setTimeout(() => {
       mock.models.running = true;
       mock.serverLog.push(`llama_server: server is listening on 127.0.0.1:8081`);
-      mock.ops[mock.ops.length - 1] = { ...mock.ops[mock.ops.length - 1], state: 'done', lines: [{ time: 1, level: 'info', text: `serving ${entry.name}` }], finished: 2, message: 'ready' };
+      Object.assign(op, { state: 'done', lines: [{ time: 1, level: 'info', text: `serving ${entry.name}` }], finished: 2, message: 'ready' });
     }, 2500);
     return { ok: true, message: 'started on port 8081', status: mockStatus() };
   }
@@ -314,10 +324,11 @@ const mockInvoke = async (name, args = {}) => {
     const entry = CATALOG.find((m) => m.id === args.id);
     const id = mock.ops.length + 1;
     const total = entry.bytes;
-    mock.ops.push({ id, kind: 'download', title: `Download ${entry.name}`, state: 'running', seen: 0, total, lines: [], started: 1, finished: null, message: null });
+    const op = { id, kind: 'download', title: `Download ${entry.name}`, state: 'running', seen: 0, total, lines: [], started: 1, finished: null, message: null };
+    mock.ops.push(op);
     setTimeout(() => {
       mock.models[args.id] = true;
-      mock.ops[mock.ops.length - 1] = { ...mock.ops[mock.ops.length - 1], state: 'done', seen: total, lines: [{ time: 1, level: 'info', text: `${entry.name} is ready` }], finished: 3, message: '' };
+      Object.assign(op, { state: 'done', seen: total, lines: [{ time: 1, level: 'info', text: `${entry.name} is ready` }], finished: 3, message: '' });
     }, 6000);
     return mockStatus();
   }
@@ -336,11 +347,14 @@ const mockInvoke = async (name, args = {}) => {
     const id = mock.ops.length + 1;
     const running = { id, kind: 'install', title: `Install ${args.kind}`, state: 'running', seen: 0, total: 17900000, lines: [{ time: 1, level: 'info', text: 'downloading llama.cpp b13581' }], started: 1, finished: null, message: null };
     mock.ops.push(running);
-    setTimeout(() => Object.assign(mock.ops[mock.ops.length - 1], { lines: [...running.lines, { time: 2, level: 'error', text: 'unpacking exited with 2' }], finished: 3, message: 'unpacking exited with 2' }), 900);
-    setTimeout(() => Object.assign(mock.ops[mock.ops.length - 1], { state: 'failed' }), 1800);
+    setTimeout(() => Object.assign(running, { lines: [...running.lines, { time: 2, level: 'error', text: 'unpacking exited with 2' }], finished: 3, message: 'unpacking exited with 2' }), 900);
+    setTimeout(() => Object.assign(running, { state: 'failed' }), 1800);
     return { ok: false };
   }
   if (name === 'update_check') {
+    if (PARAMS.has('noasset')) {
+      return { app: { current: '0.1.4', latest: '0.1.5', available: true, url: 'https://github.com/akshatsinghkaushik/bigcommerce-manager/releases/tag/v0.1.5', publishedAt: '2026-12-22T10:00:00Z', asset: null, note: 'this release has no download for this platform' } };
+    }
     return { app: { current: '0.1.4', latest: '0.1.5', available: true, url: 'https://github.com/akshatsinghkaushik/bigcommerce-manager/releases/tag/v0.1.5', publishedAt: '2026-12-22T10:00:00Z', asset: { name: 'BigCommerce-Manager-0.1.5-universal-macos.app.zip', bytes: 8900000, inPlace: true } } };
   }
   if (name === 'update_install') return { ok: true };
@@ -653,16 +667,16 @@ async function openAsset(file) {
 function renderViewPanel() {
   const artifacts = state.artifacts || {};
   // Report
-  const report = artifacts.report || null;
+  const reportUrl = artifacts.report || null;
   const markdown = artifacts.markdown || '';
-  const showMd = reportMode === 'md' || (!report && Boolean(markdown));
-  $('report-html-btn').disabled = !report;
+  const showMd = reportMode === 'md' || (!reportUrl && Boolean(markdown));
+  $('report-html-btn').disabled = !reportUrl;
   $('report-md-btn').disabled = !markdown;
   $('report-html-btn').setAttribute('aria-pressed', String(!showMd));
   $('report-md-btn').setAttribute('aria-pressed', String(showMd));
-  $('report-open-btn').hidden = !artifacts.reportHtml || !report || /^(data:|blob:)/.test(report);
+  $('report-open-btn').hidden = !artifacts.reportHtml || !reportUrl || /^(data:|blob:)/.test(reportUrl);
   $('report-open-btn').onclick = () => invoke('open_path', { path: artifacts.reportHtml }).catch((error) => report(error, 'Opening the report'));
-  const hasReport = Boolean(report || markdown);
+  const hasReport = Boolean(reportUrl || markdown);
   $('report-empty').hidden = hasReport;
   $('report-frame').hidden = !hasReport || showMd;
   $('report-md').hidden = !hasReport || !showMd;
@@ -670,7 +684,7 @@ function renderViewPanel() {
     if (showMd) {
       renderMarkdownInto($('report-md'), markdown || '_No markdown report for this run._');
     } else {
-      const src = assetUrl(report);
+      const src = assetUrl(reportUrl);
       if ($('report-frame').getAttribute('src') !== src) $('report-frame').src = src;
     }
   }
@@ -843,6 +857,7 @@ async function send(event) {
     state.busy = false;
     setSendButton(false);
     await refreshActions();
+    audit.refreshTurnCards();
     await refreshChatList();
     input.focus();
   }
@@ -944,11 +959,20 @@ function openNotifications(open) {
   if (open) renderOps();
 }
 
+let lastOpsSignature = '';
+
 function renderOps() {
   const list = $('ops');
-  list.replaceChildren();
   const gone = dismissed();
   const entries = [...state.ops.values()].filter(({ op }) => op.state === 'running' || !gone.has(op.id)).sort((a, b) => b.op.id - a.op.id);
+  // Rebuilding identical rows would drop focus from a control in the list.
+  const signature = JSON.stringify([
+    entries.map(({ op, expanded, speed }) => [op.id, op.state, op.seen, op.total, op.message, op.lines.length, Boolean(expanded), speed || 0]),
+    [...gone],
+  ]);
+  if (signature === lastOpsSignature) return;
+  lastOpsSignature = signature;
+  list.replaceChildren();
   let running = 0;
   for (const entry of entries.slice(0, 60)) {
     const { op } = entry;
@@ -1055,12 +1079,15 @@ const modelState = (status) => {
     const local = ollama.local || {};
     if (!local.reachable) return { key: 'off', label: 'Ollama not running', name, provider };
     if (status.active?.tools === false) return { key: 'warn', label: 'no tool support', name, provider };
+    if (status.active?.tools == null) return { key: 'warn', label: 'tool support unknown', name, provider };
     return { key: 'loaded', label: 'loaded', name, provider };
   }
   if (provider === 'ollama-cloud') {
     const cloud = ollama.cloud || {};
     if (!cloud.keySet) return { key: 'missing', label: 'needs key', name, provider };
     if (!cloud.reachable) return { key: 'off', label: 'not reachable', name, provider };
+    if (status.active?.tools === false) return { key: 'warn', label: 'no tool support', name, provider };
+    if (status.active?.tools == null) return { key: 'warn', label: 'tool support unknown', name, provider };
     return { key: 'loaded', label: 'loaded', name, provider };
   }
   if (!status.active?.present) return { key: 'missing', label: 'not downloaded', name, provider };
@@ -1095,6 +1122,8 @@ function renderNotice(model) {
     const local = ollama.local || {};
     if (!local.reachable) {
       notice.append(el('span', '', `${model.name} is served by Ollama, and Ollama is not answering at ${local.base}. Start Ollama, or pick another model.`));
+    } else if (entry?.tools == null) {
+      notice.append(el('span', '', `${model.name} did not report whether it supports tools, so the agent cannot use it. Refresh the model list in Settings and pick another model.`));
     } else {
       notice.append(el('span', '', `${model.name} does not support tools, so it cannot run the agent. Pick a model that supports tools.`));
     }
@@ -1103,9 +1132,14 @@ function renderNotice(model) {
   }
   if (model.provider === 'ollama-cloud') {
     const cloud = ollama.cloud || {};
-    notice.append(el('span', '', cloud.keySet
-      ? `Ollama Cloud is not answering${cloud.error ? `: ${cloud.error}` : ''}. Check the API key and your connection.`
-      : 'Ollama Cloud needs an API key. Add one in Settings.'));
+    const message = !cloud.keySet
+      ? 'Ollama Cloud needs an API key. Add one in Settings.'
+      : !cloud.reachable
+        ? `Ollama Cloud is not answering${cloud.error ? `: ${cloud.error}` : ''}. Check the API key and your connection.`
+        : entry?.tools == null
+          ? `${model.name} did not report whether it supports tools, so the agent cannot use it. Refresh the model list in Settings and pick another model.`
+          : `${model.name} does not support tools, so it cannot run the agent. Pick a model that supports tools.`;
+    notice.append(el('span', '', message));
     notice.append(button('Open settings', '', () => openSettings('stab-model')));
     return;
   }
@@ -1131,7 +1165,7 @@ function fact(label, value, cls = '') {
 
 function choiceRow(choice, entry, model, status) {
   const ollama = choice.provider !== 'llama.cpp';
-  const disabled = ollama && choice.tools === false;
+  const disabled = ollama && choice.tools !== true;
   const row = el('div', `choice${choice.id === entry?.id ? ' current' : ''}${disabled ? ' disabled' : ''}`);
   const radio = el('input');
   radio.type = 'radio';
@@ -1156,7 +1190,8 @@ function choiceRow(choice, entry, model, status) {
   if (ollama) {
     if (choice.bytes) tags.append(el('span', 'tag', gb(choice.bytes)));
     if (choice.parameterSize) tags.append(el('span', 'tag', choice.parameterSize));
-    tags.append(el('span', `tag${choice.tools === false ? '' : ' ok'}`, choice.tools === false ? 'no tool support' : 'tools'));
+    const toolsLabel = choice.tools === true ? 'tools' : choice.tools === false ? 'no tool support' : 'tool support unknown';
+    tags.append(el('span', `tag${choice.tools === true ? ' ok' : ''}`, toolsLabel));
   } else {
     tags.append(el('span', 'tag', gb(choice.bytes)));
     tags.append(el('span', 'tag', choice.licence));
@@ -1197,7 +1232,23 @@ function choiceRow(choice, entry, model, status) {
   return row;
 }
 
+let lastModelPanel = '';
+
 function renderModelPanel(status) {
+  $('model-log').textContent = state.serverLog.join('\n') || 'No output yet. The server writes here when it loads a model.';
+  // Polling must not rebuild unchanged controls under the user's focus. A
+  // running download or load still has to redraw its progress, and focus is
+  // restored to the same control when it does.
+  const { log: _log, ...stable } = status || {};
+  const jobs = [...state.ops.values()]
+    .filter(({ op }) => op.state === 'running')
+    .map(({ op }) => [op.kind, op.title, op.seen, op.total]);
+  const signature = JSON.stringify([stable, jobs]);
+  if (signature === lastModelPanel && $('model-list').children.length) return;
+  lastModelPanel = signature;
+  const focused = document.activeElement?.id || '';
+  const selectionStart = document.activeElement?.selectionStart;
+  const selectionEnd = document.activeElement?.selectionEnd;
   const model = modelState(status);
   const entry = status.active;
   const provider = entry?.provider || 'llama.cpp';
@@ -1217,7 +1268,7 @@ function renderModelPanel(status) {
       facts.append(...fact('State', model.label, model.key === 'loaded' ? 'good' : model.key === 'missing' || model.key === 'off' ? 'bad' : 'warn'));
       facts.append(...fact('Size', entry.bytes ? gb(entry.bytes) : 'Not reported'));
       if (entry.parameterSize || entry.quantization) facts.append(...fact('Details', [entry.parameterSize, entry.quantization].filter(Boolean).join(' ')));
-      facts.append(...fact('Tools', entry.tools === false ? 'Not supported' : 'Supported', entry.tools === false ? 'bad' : 'good'));
+      facts.append(...fact('Tools', entry.tools === true ? 'Supported' : entry.tools === false ? 'Not supported' : 'Unknown', entry.tools === true ? 'good' : entry.tools === false ? 'bad' : 'warn'));
     }
   } else {
     facts.append(...fact('Model', 'None selected', 'bad'));
@@ -1285,8 +1336,13 @@ function renderModelPanel(status) {
     local.reachable ? `Ollama on this computer answers at ${local.base}.` : local.error || `Ollama is not answering at ${local.base}.`,
     cloud.keySet ? `Ollama Cloud key saved${cloud.error ? `: ${cloud.error}` : '.'}` : 'No Ollama Cloud key saved.',
   ].join(' ');
-
-  $('model-log').textContent = state.serverLog.join('\n') || 'No output yet. The server writes here when it loads a model.';
+  if (focused && document.getElementById(focused)) {
+    const again = document.getElementById(focused);
+    again.focus();
+    if (selectionStart != null && again.setSelectionRange) {
+      try { again.setSelectionRange(selectionStart, selectionEnd); } catch (error) {}
+    }
+  }
 }
 
 async function refreshModel() {
@@ -1342,10 +1398,12 @@ function renderUpdates(info) {
     }
   };
   const fromRelease = $('from-release');
-  fromRelease.hidden = !(available && app.asset && !app.asset.inPlace);
+  fromRelease.hidden = !(available && (!app.asset || !app.asset.inPlace));
   fromRelease.onclick = () => invoke('open_path', { path: app.url }).catch((error) => report(error, 'Opening the release page'));
   if (available) {
-    line.textContent = app.asset?.bytes ? `Download size ${gb(app.asset.bytes)}. Checked ${clock.format(new Date())}.` : `Checked ${clock.format(new Date())}.`;
+    line.textContent = !app.asset
+      ? `${app.note || 'This release has no download for this platform'}. Open the release page to choose another download.`
+      : app.asset.bytes ? `Download size ${gb(app.asset.bytes)}. Checked ${clock.format(new Date())}.` : `Checked ${clock.format(new Date())}.`;
   } else {
     line.textContent = app.note ? `${app.note}. Checked ${clock.format(new Date())}.` : `Checked ${clock.format(new Date())}.`;
   }
@@ -1510,9 +1568,9 @@ $('ollama-key-save').addEventListener('click', async () => {
   const input = $('ollama-key');
   const key = input.value.trim();
   try {
-    renderModelPanel(await invoke('ollama_set_key', { key }));
     input.value = '';
-    $('ollama-line').textContent = key ? 'Ollama Cloud key saved.' : 'Ollama Cloud key cleared.';
+    lastModelPanel = '';
+    renderModelPanel(await invoke('ollama_set_key', { key }));
     await refreshModel();
   } catch (error) {
     report(error, 'Saving the Ollama key');
@@ -1520,6 +1578,7 @@ $('ollama-key-save').addEventListener('click', async () => {
 });
 $('ollama-refresh').addEventListener('click', async () => {
   try {
+    lastModelPanel = '';
     renderModelPanel(await invoke('ollama_refresh'));
     await refreshModel();
   } catch (error) {

@@ -7,4 +7,6 @@ LOG="$HOME/Library/Logs/bigcommerce-write-probe.log"
 mkdir -p "$(dirname "$LOG")"
 echo "== $(date -u +%FT%TZ) ==" >>"$LOG"
 python3 -u "$ROOT/scripts/write-probe.py" >>"$LOG" 2>&1
+status=$?
 echo >>"$LOG"
+exit $status

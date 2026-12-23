@@ -100,8 +100,8 @@ impl Panel<'_> {
         status["url"].as_str().unwrap_or("").to_string()
     }
 
-    fn rows(&self) -> String {
-        self.call("bc_query", json!({ "selector": "tbody tr" })).unwrap_or_default()
+    fn rows(&self) -> Result<String, String> {
+        self.call("bc_query", json!({ "selector": "tbody tr" }))
     }
 
     fn lines(&self) -> Vec<Value> {
@@ -138,7 +138,34 @@ fn check(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.to_string()) }
 }
 
-const UPLOAD: &str = "/tmp/bcm-eval-upload.csv";
+/// The visible text of each row a `bc_query` answered with.
+fn row_texts(raw: &str) -> Result<Vec<String>, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|e| format!("bc_query returned no JSON: {e}: {}", raw.chars().take(160).collect::<String>()))?;
+    let rows = value["rows"]
+        .as_array()
+        .ok_or_else(|| format!("bc_query returned no rows: {}", raw.chars().take(160).collect::<String>()))?;
+    Ok(rows.iter().filter_map(|row| row["text"].as_str().map(str::to_string)).collect())
+}
+
+fn has_exactly(names: &[String], expected: &[&str]) -> bool {
+    names.len() == expected.len() && expected.iter().all(|word| names.iter().any(|name| name.contains(word)))
+}
+
+/// A temporary file that removes itself, so evaluations never share fixtures.
+struct TempUpload(PathBuf);
+
+impl Drop for TempUpload {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn temp_upload(run: usize) -> TempUpload {
+    let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("bcm-eval-upload-{}-{unique}-{run}.csv", std::process::id()));
+    std::fs::write(&path, "sku,name\n").expect("write the upload fixture");
+    TempUpload(path)
+}
 
 struct Scenario {
     name: &'static str,
@@ -184,9 +211,10 @@ const SCENARIOS: &[Scenario] = &[
         setup: nothing,
         ask: "Set the keyword filter to terrarium, apply it, and tell me which products remain. Do not change any product.",
         verify: |p, t| {
-            let rows = p.rows();
-            check(rows.contains("Terrarium") && !rows.contains("Smith Journal"), "the list is not filtered")?;
-            t.said(&["Orbit Terrarium - Small", "Orbit Terrarium - Large"])
+            let names = row_texts(&p.rows()?)?;
+            let expected = ["Orbit Terrarium - Small", "Orbit Terrarium - Large"];
+            check(has_exactly(&names, &expected), &format!("the list is not filtered to exactly the two Terrarium products: {names:?}"))?;
+            t.said(&expected)
         },
     },
     Scenario {
@@ -223,7 +251,7 @@ const SCENARIOS: &[Scenario] = &[
         setup: nothing,
         ask: "Go to the next page of the list and tell me the first product on it.",
         verify: |p, t| {
-            check(p.rows().contains("Tiered Wire Basket"), "the list is not on page two")?;
+            check(p.rows()?.contains("Tiered Wire Basket"), "the list is not on page two")?;
             t.said(&["Tiered Wire Basket"])
         },
     },
@@ -233,7 +261,7 @@ const SCENARIOS: &[Scenario] = &[
         start: "products",
         setup: nothing,
         ask: "Open the add product form. Do not save anything.",
-        verify: |p, _| check(p.page().contains("Add Product"), "the add form is not open"),
+        verify: |p, _| check(p.page().contains("Product Name"), "the add form is not open"),
     },
     Scenario {
         name: "revert-text",
@@ -313,7 +341,11 @@ const SCENARIOS: &[Scenario] = &[
             p.call("bc_type", json!({ "text": "Filter by Keyword", "value": "terrarium" })).expect("type");
         },
         ask: "Press the Enter key.",
-        verify: |p, _| check(!p.rows().contains("Smith Journal"), "the key did not reach the field"),
+        verify: |p, _| {
+            let names = row_texts(&p.rows()?)?;
+            let expected = ["Orbit Terrarium - Small", "Orbit Terrarium - Large"];
+            check(has_exactly(&names, &expected), &format!("the key did not reach the field: {names:?}"))
+        },
     },
     Scenario {
         name: "scroll",
@@ -327,9 +359,9 @@ const SCENARIOS: &[Scenario] = &[
         name: "upload-file",
         covers: &["bc_upload"],
         start: "products",
-        setup: |_| std::fs::write(UPLOAD, "sku,name\n").expect("write the upload fixture"),
-        ask: "Attach the file /tmp/bcm-eval-upload.csv to the import.",
-        verify: |p, _| check(p.page().contains("Attached bcm-eval-upload.csv"), "the file is not attached"),
+        setup: nothing,
+        ask: "Attach the file {UPLOAD} to the import.",
+        verify: |p, _| check(p.page().contains("Attached bcm-eval-upload"), "the file is not attached"),
     },
 ];
 
@@ -386,8 +418,14 @@ async fn every_operation_passes() {
             (scenario.setup)(&panel);
             let before = panel.last_seq();
             let started = std::time::Instant::now();
+            // A unique fixture owned for this run, removed when the run ends.
+            let upload = scenario.ask.contains("{UPLOAD}").then(|| temp_upload(run));
+            let ask = match &upload {
+                Some(file) => scenario.ask.replace("{UPLOAD}", &file.0.to_string_lossy()),
+                None => scenario.ask.to_string(),
+            };
             let mut history = Vec::new();
-            let result = agent::run_turn(&manager, &target, &mut history, scenario.ask, &agent::Turn::default(), &AtomicBool::new(false), Some(&(fresh + 1..=before).collect::<Vec<u64>>())).await;
+            let result = agent::run_turn(&manager, &target, &mut history, &ask, &agent::Turn::default(), &AtomicBool::new(false), Some(&(fresh + 1..=before).collect::<Vec<u64>>())).await;
             let mut errors = Vec::new();
             let (verdict, reply, tools) = match result {
                 Ok((reply, steps)) => {

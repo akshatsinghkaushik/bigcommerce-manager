@@ -54,6 +54,7 @@ def main():
     )
     out.append("| Area | View role actions | Modify adds | Gated by |")
     out.append("| --- | --- | --- | --- |")
+    measured = []
     for view, modify, route, label in PAIRS:
         a, b = actions(view, route), actions(modify, route)
         if a is None or b is None:
@@ -72,24 +73,31 @@ def main():
             gate = "the create/add permission"
         else:
             gate = "not a create control, see the note"
+        measured.append((label, ui, create_word))
         out.append(f"| {label} | {len(a)} | {cell} | {gate} |")
     out.append("\n## Reading it\n")
-    out.append(
-        "Across every area measured, the modify permission adds the create control and\n"
-        "little else: `Add` on products, orders and customers, `Create a User Account`\n"
-        "on users, `Create a Category` on categories. That is the action-level gate the\n"
-        "page-level matrix cannot show, and it is the measurement the 85 permissions\n"
-        "which open no page need.\n\n"
-        "Three areas show no difference at all: Inventory, Reviews and Locations\n"
-        "(whose page does not load directly under either configuration). For reviews\n"
-        "that is informative rather than a failure: `Manage Reviews` and `Approve\n"
-        "Selected` produce the same toolbar, so approval is a per-row control the\n"
-        "probe does not enumerate rather than a page-level one.\n\n"
-        "One area breaks the pattern. Promotions gains a dismissable setup notice and a\n"
-        "guide link rather than a create control, so either the create flow lives on\n"
-        "another route or the notice stands in for it. That is recorded as an open\n"
-        "question, not folded into the rule.\n"
-    )
+    if not measured:
+        out.append("No area had both configurations measured, so there is no comparison to read yet.\n")
+    else:
+        with_create = [label for label, ui, create_word in measured if ui and create_word]
+        no_diff = [label for label, ui, _ in measured if not ui]
+        other = [(label, ui) for label, ui, create_word in measured if ui and not create_word]
+        out.append(
+            f"Both configurations were measured for {len(measured)} area(s). "
+            f"A create or add control appeared in {len(with_create)}"
+            + (": " + ", ".join(with_create) + ".\n" if with_create else ".\n")
+        )
+        if no_diff:
+            out.append(
+                "No difference was observed in " + str(len(no_diff)) + " area(s): "
+                + ", ".join(no_diff) + ". A page-level difference can still be hidden in a\n"
+                "per-row control the probe does not enumerate.\n"
+            )
+        if other:
+            details = "; ".join(
+                f"{label} adds " + ", ".join(f"`{x}`" for x in ui) for label, ui in other
+            )
+            out.append(f"Changes that are not a create control: {details}. Treat these as open\nquestions, not folded into the rule.\n")
     print("\n".join(out) + "\n")
     return 0
 

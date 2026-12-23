@@ -215,12 +215,30 @@ impl Store {
 
     fn save_settings(&self, settings: &Value) -> Result<(), String> {
         std::fs::create_dir_all(&self.root).map_err(|e| e.to_string())?;
-        std::fs::write(self.settings_path(), settings.to_string()).map_err(|e| e.to_string())?;
+        let path = self.settings_path();
+        let data = settings.to_string();
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            // The file can hold the Ollama Cloud API key.
-            let _ = std::fs::set_permissions(self.settings_path(), std::fs::Permissions::from_mode(0o600));
+            use std::io::Write as _;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            // The file can hold the Ollama Cloud API key, so restrict it before
+            // any key data is written rather than after.
+            if path.exists() {
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .mode(0o600)
+                .open(&path)
+                .map_err(|e| e.to_string())?;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+            file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&path, data).map_err(|e| e.to_string())?;
         }
         Ok(())
     }
@@ -325,6 +343,11 @@ mod tests {
         CATALOG.iter().find(|e| e.id == id).unwrap()
     }
 
+    /// A tiny catalog entry, so threshold tests do not write gigabytes of zeros.
+    fn tiny_entry() -> super::CatalogEntry {
+        super::CatalogEntry { id: "tiny", name: "Tiny", file: "tiny.gguf", url: "https://example.test/tiny.gguf", bytes: 1000, licence: "test", note: "test" }
+    }
+
     #[test]
     fn every_entry_has_a_unique_id_and_file() {
         for (i, a) in CATALOG.iter().enumerate() {
@@ -360,15 +383,15 @@ mod tests {
     #[test]
     fn a_missing_file_is_not_present() {
         let scratch = Scratch::new("missing-file");
-        assert!(!Store::new(&scratch.0).is_present(entry("qwen3.5-4b")));
+        assert!(!Store::new(&scratch.0).is_present(&tiny_entry()));
     }
 
     #[test]
     fn a_file_at_95_percent_of_its_size_is_present() {
         let scratch = Scratch::new("complete-file");
-        let entry = entry("qwen3.5-4b");
+        let entry = tiny_entry();
         scratch.write(entry.file, (entry.bytes / 20 * 19) as usize);
-        assert!(Store::new(&scratch.0).is_present(entry));
+        assert!(Store::new(&scratch.0).is_present(&entry));
     }
 
     #[test]
@@ -435,8 +458,19 @@ mod tests {
     #[test]
     fn a_truncated_download_is_not_present() {
         let scratch = Scratch::new("truncated-file");
-        let entry = entry("qwen3.5-4b");
+        let entry = tiny_entry();
         scratch.write(entry.file, (entry.bytes / 2) as usize);
-        assert!(!Store::new(&scratch.0).is_present(entry));
+        assert!(!Store::new(&scratch.0).is_present(&entry));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_are_owner_only_from_the_first_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let scratch = Scratch::new("settings-mode");
+        let store = Store::new(&scratch.0);
+        store.set_cloud_key(Some("secret-key")).unwrap();
+        let mode = std::fs::metadata(store.settings_path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }
