@@ -9,6 +9,8 @@
   <label><input type="checkbox" id="feat"> Mark as featured</label>
   <button id="add" type="button">Add __ONE__</button>
   <button id="del" type="button">Delete selected</button>
+  <label for="file">Import file</label> <input id="file" type="file">
+  <p id="attached"></p>
   <p id="notice"></p>
   <table><thead><tr><th>Name</th><th>Price</th></tr></thead><tbody id="rows"></tbody></table>
   <button id="prev" type="button">Previous</button> <button id="next" type="button">Next</button>
@@ -39,6 +41,8 @@ document.getElementById('add').onclick = () => {
   document.querySelector('h1').textContent = 'Add __ONE__';
 };
 document.getElementById('del').onclick = () => { document.getElementById('notice').textContent = 'Items were deleted'; };
+document.getElementById('file').onchange = (e) => { document.getElementById('attached').textContent = 'Attached ' + e.target.files[0].name; };
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.getElementById('notice').textContent = 'Escape pressed'; });
 draw();
 </script>
 </body></html>

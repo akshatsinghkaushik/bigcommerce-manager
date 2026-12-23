@@ -14,7 +14,6 @@ pub struct CatalogEntry {
     pub bytes: u64,
     pub licence: &'static str,
     pub note: &'static str,
-    pub tests: &'static str,
 }
 
 pub const DEFAULT: &str = "qwen2.5-7b-instruct";
@@ -27,8 +26,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: llama::DEFAULT_MODEL_URL,
         bytes: 4_683_074_240,
         licence: "Apache 2.0",
-        note: "The default. It passes the three task turns. In its latest run it picked the wrong action to put back.",
-        tests: "passed-task-turns",
+        note: "The default.",
     },
     CatalogEntry {
         id: "qwen3.5-4b",
@@ -37,8 +35,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf",
         bytes: 2_740_937_888,
         licence: "Apache 2.0",
-        note: "Passed all four chat tests. Less than half the size of the default.",
-        tests: "passed",
+        note: "Small and quick, from the Qwen 3.5 family.",
     },
     CatalogEntry {
         id: "qwen3-4b-instruct",
@@ -47,8 +44,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
         bytes: 2_497_281_120,
         licence: "Apache 2.0",
-        note: "Failed two of four chat tests: it answered without moving to the other page, and could not find the action to put back.",
-        tests: "failed",
+        note: "Small and quick, from the Qwen 3 family.",
     },
     CatalogEntry {
         id: "ministral-3-3b-instruct",
@@ -57,8 +53,16 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Ministral-3-3B-Instruct-2512-GGUF/resolve/main/Ministral-3-3B-Instruct-2512-Q4_K_M.gguf",
         bytes: 2_146_497_824,
         licence: "Apache 2.0",
-        note: "Passed all four chat tests. The smallest model here. Its maker says to keep the tool list short and the temperature low.",
-        tests: "passed",
+        note: "Mistral's small model.",
+    },
+    CatalogEntry {
+        id: "granite-4.1-3b",
+        name: "Granite 4.1 3B",
+        file: "granite-4.1-3b.gguf",
+        url: "https://huggingface.co/ibm-granite/granite-4.1-3b-GGUF/resolve/main/granite-4.1-3b-Q4_K_M.gguf",
+        bytes: 2_099_501_664,
+        licence: "Apache 2.0",
+        note: "IBM's small model. The smallest download.",
     },
     CatalogEntry {
         id: "gemma-4-e2b-it",
@@ -67,8 +71,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/gemma-4-E2B-it-GGUF/resolve/main/gemma-4-E2B-it-Q4_K_M.gguf",
         bytes: 3_106_738_272,
         licence: "Gemma Terms of Use",
-        note: "Failed one of four chat tests: it could not find the action to put back. Its licence adds use restrictions the Apache models do not have.",
-        tests: "failed",
+        note: "Google's small model. Its licence adds use restrictions the Apache models do not have.",
     },
     CatalogEntry {
         id: "qwen3.5-9b",
@@ -77,8 +80,7 @@ pub const CATALOG: &[CatalogEntry] = &[
         url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf",
         bytes: 5_680_522_464,
         licence: "Apache 2.0",
-        note: "Passed all four chat tests. The slowest model here.",
-        tests: "passed",
+        note: "The largest download. Needs more memory than the others.",
     },
 ];
 
@@ -145,7 +147,6 @@ impl Store {
             "sizeBytes": size,
             "licence": entry.licence,
             "note": entry.note,
-            "tests": entry.tests,
             "present": self.is_present(entry),
         })
     }

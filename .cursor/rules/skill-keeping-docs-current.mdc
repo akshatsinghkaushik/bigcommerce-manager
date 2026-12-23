@@ -23,6 +23,7 @@ Run every row. If a row does not apply, say why in your report.
 | 3 | Update `README.md` when the change alters what the project does, how it is set up, what a person sees, a tool's name or a command | the README still shows the old state |
 | 4 | Regenerate anything generated. Never edit it directly: `knowledge/navmap.json` after a crawl, then `cargo build --release`, `docs/features/` after an inventory, the matrix after a permission run | generated output is older than its source |
 | 4a | Record the GIF for the change and write the changelog entry, as in `docs/agents/skills/changelog-and-gifs.md` |
+| 4b | For a tool, prompt, rule or model change, pass the gate in `docs/agents/skills/validating-operations.md` | a model fails a run |
 | 5 | Write a decision record in `docs/decisions/` only when you chose between approaches. Copy the template in its README and add a row to its index | a future reader would ask why it is like this |
 | 6 | Run `python3 scripts/check-docs.py` and fix everything it prints | a tool, a command or a link in the docs does not exist |
 

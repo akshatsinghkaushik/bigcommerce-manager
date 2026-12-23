@@ -17,6 +17,7 @@ Run each of these. A change is not finished while one fails or is skipped.
 | 5. The doc that owns the topic | find it in `docs/agents/skills/keeping-docs-current.md` | the prose still describes the old behaviour |
 | 5a. The changelog entry and its GIF | one entry per change, with a GIF, as in `docs/agents/skills/changelog-and-gifs.md` | a change has no entry, its entry has no explanation, or it shows nothing |
 | 5b. Other docs and GIFs made stale | the table in that skill | a doc or a GIF still shows the old behaviour |
+| 5c. Operations, if a tool, prompt, rule or model changed | `scripts/eval-models.sh -n 15 all`, as in `docs/agents/skills/validating-operations.md` | any model fails any run, or a tool has no scenario |
 | 6. Agent instructions | `sh scripts/sync-agents.sh --check` | `AGENTS.md` or a skill changed and the copies are stale |
 
 Steps 3 to 5 are not a follow-up task and are not left for the user. They are
@@ -178,6 +179,9 @@ process: see `tests/revert_live.rs`.
 - **The turn is read, not pushed.** `agent::Turn` holds the running flag, the
   thinking flag and the calls. `turn_state` returns it. `agent_cancel` sets a
   flag that `run_turn` reads before its next action.
+- **A rule in code, not in the prompt.** When a model gets a task wrong, fix it
+  in `guard.rs` or the chat loop: fill the missing argument, refuse the call,
+  do the read.
 - **`checked` is sent only when it is set.** The in-page code reads an absent
   `checked` as switch to the other state. `null` would mean set to false.
 
@@ -189,10 +193,9 @@ model is described: add a model there and nowhere else. The chosen model is save
 as its id in `settings.json` in the app's data directory.
 
 The default is Qwen2.5 7B Instruct Q4_K_M (`models/model.gguf`, the file name
-from before the catalog existed). Its `tests` is `passed-task-turns`. A new entry starts as
-`untested` until `agent_loop` has run against it. Then set `tests` to `passed`
-or `failed`, write what it did in `note`, and update the table in
-`docs/app.md`. Never write `passed` for a model you have not run.
+from before the catalog existed). Every model on offer passes every scenario 15
+times. A model that cannot is removed, not labelled. Keep every catalog model's
+file on the development machine.
 
 The server runs with `--jinja` and a 16k context, because a page read plus
 twenty-five tool schemas does not fit in 8k. The 3B Qwen was tried and removed:

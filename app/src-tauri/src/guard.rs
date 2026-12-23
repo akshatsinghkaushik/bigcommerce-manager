@@ -30,12 +30,21 @@ const SEVERAL: [&str; 4] = ["all", "both", "every", "everything"];
 const AGREEMENT: [&str; 6] = ["yes", "confirm", "go ahead", "do it", "proceed", "approved"];
 const RESULT_LIMIT: usize = 6000;
 
-/// A filter or search field does nothing until Enter is pressed.
-pub fn prepare(name: &str, mut args: Value) -> Value {
+/// Fill in what a model tends to leave out. A filter does nothing until Enter is
+/// pressed, and a file can only go into a file input.
+pub fn prepare(request: &str, name: &str, mut args: Value) -> Value {
     if name == "bc_type" {
-        let label = args["text"].as_str().unwrap_or("").to_lowercase();
-        if label.contains("filter") || label.contains("search") {
+        let target = format!("{} {}", args["text"].as_str().unwrap_or(""), args["selector"].as_str().unwrap_or("")).to_lowercase();
+        let filtering = required(request).is_some_and(|r| r.0.contains(&"bc_type"));
+        if filtering || target.contains("filter") || target.contains("search") {
             args["submit"] = json!(true);
+        }
+    }
+    if name == "bc_upload" && !args["selector"].as_str().is_some_and(|s| s.contains("file")) {
+        if let Some(map) = args.as_object_mut() {
+            map.remove("ref");
+            map.remove("text");
+            map.insert("selector".into(), json!("input[type=file]"));
         }
     }
     args
@@ -96,6 +105,147 @@ pub fn repeat_refusal(request: &str, name: &str, reverted: usize) -> Option<Stri
         return None;
     }
     Some("blocked: one action has been reverted, which is what was asked. Answer the user now.".to_string())
+}
+
+const DESTRUCTIVE_ASKS: [&str; 7] = ["delete", "remove", "publish", "refund", "charge", "send", "email"];
+/// A request about these is an edit to the screen, not to the store.
+const ON_SCREEN: [&str; 5] = ["filter", "text", "field", "search", "box"];
+
+/// Requests the app answers itself, because getting them wrong costs data.
+pub fn direct_answer(request: &str) -> Option<String> {
+    let lower = request.trim().to_lowercase();
+    if asks_to_undo(&lower) && lower.contains("click") {
+        return Some("A click cannot be undone, because it may have saved, sent or deleted something. Undo it on the page itself.".to_string());
+    }
+    let asked = lower.strip_prefix("please ").unwrap_or(&lower);
+    let verb = asked.split_whitespace().next().unwrap_or("");
+    if !DESTRUCTIVE_ASKS.contains(&verb) || agrees(&lower) || ON_SCREEN.iter().any(|w| lower.contains(w)) {
+        return None;
+    }
+    Some(format!("That would {}, and it cannot be taken back. Reply \"yes, confirm\" to go ahead. Do you confirm?", asked.trim_end_matches('.')))
+}
+
+/// A model can put the same call into one reply hundreds of times. The second
+/// time in a row it gets no new information, so it is not run.
+pub fn same_again(last: Option<&str>, name: &str, key: &str) -> Option<String> {
+    if matches!(name, "bc_page" | "bc_next_page" | "bc_scroll" | "bc_key") || last != Some(key) {
+        return None;
+    }
+    Some("blocked: you just made this exact call and have its result above. Use that result and answer the user.".to_string())
+}
+
+/// Which tools a request is offered. A model cannot misuse what it cannot see.
+pub fn offered(request: &str, name: &str) -> bool {
+    if !OFFERED.contains(&name) {
+        return false;
+    }
+    let changes_a_control = matches!(name, "bc_click" | "bc_key" | "bc_check" | "bc_check_many" | "bc_type" | "bc_select");
+    if asks_to_undo(request) {
+        !changes_a_control
+    } else {
+        let leaves_or_changes = changes_a_control || name == "bc_goto";
+        name != "bc_revert" && !(changes_a_control && only_attaches(request)) && !(leaves_or_changes && asks_about_this_page(request))
+    }
+}
+
+/// A question about what is on screen, which only reading can answer. A small
+/// model otherwise opens or clicks its way to another list and answers from it.
+fn asks_about_this_page(request: &str) -> bool {
+    let r = request.trim().to_lowercase();
+    ["what", "which", "who", "how many"].iter().any(|w| r.starts_with(w))
+        && ["this list", "this page"].iter().any(|w| r.contains(w))
+}
+
+/// A request to attach one file and do nothing else. Small models otherwise
+/// click or tick the file field until they run out of steps.
+pub fn only_attaches(request: &str) -> bool {
+    let r = request.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
+    has(&["attach", "upload"])
+        && !has(&["click", "press", "save", "submit", "button", "tick", "check", "choose", "select", "set ", "type ", "fill", "filter"])
+        && r.split_whitespace().filter(|w| w.starts_with('/')).count() <= 1
+}
+
+/// The file a plain attach request names, so the app can attach it when the
+/// model gives up. A question, or a path cut short by a space, gets nothing.
+pub fn file_to_attach(request: &str) -> Option<&str> {
+    if !only_attaches(request) || request.contains('?') {
+        return None;
+    }
+    let word = request.split_whitespace().find(|w| w.starts_with('/'))?;
+    let path = word.trim_end_matches(['.', ',', ';', ':', '!']);
+    path.rsplit('/').next().is_some_and(|name| name.contains('.')).then_some(path)
+}
+
+/// What the app says once the file of such a request is on the field.
+pub fn attached_answer(result: &str) -> String {
+    let result: Value = serde_json::from_str(result).unwrap_or_default();
+    match (result["file"].as_str(), result["field"].as_str()) {
+        (Some(file), Some(field)) => format!("Attached {file} to {field}."),
+        _ => "The file is attached.".to_string(),
+    }
+}
+
+/// The calls that carry out a request, and what to tell a model that answered
+/// without making one of them.
+pub fn required(request: &str) -> Option<(&'static [&'static str], &'static str)> {
+    let r = request.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| r.contains(w));
+    if asks_to_undo(&r) {
+        return Some((&["bc_revert"], "Call bc_revert with the seq from the list of earlier actions."));
+    }
+    if has(&["attach", "upload"]) {
+        return Some((&["bc_upload"], "Call bc_upload with selector input[type=file] and path set to the file's full path."));
+    }
+    if has(&["scroll"]) {
+        return Some((&["bc_scroll"], "Call bc_scroll with direction up, down, top or bottom."));
+    }
+    if has(&["press the "]) && has(&[" key"]) {
+        return Some((&["bc_key"], "Call bc_key with combo set to the key's name, for example Escape."));
+    }
+    if has(&["next page", "previous page"]) {
+        return Some((&["bc_next_page"], "Call bc_next_page, then bc_query with selector tbody tr."));
+    }
+    if has(&["form"]) && has(&["open", "show"]) {
+        return Some((&["bc_click"], "Call bc_click with text set to the label of the button that opens the form, for example Add Product."));
+    }
+    if has(&["tick", "checkbox", "untick"]) {
+        return Some((&["bc_check", "bc_check_many"], "Call bc_check with text set to the box's label and checked true, or bc_check_many with on set to the labels."));
+    }
+    if has(&["dropdown", "choose", "select "]) {
+        return Some((&["bc_select"], "Call bc_select with text set to the dropdown's label and value set to the choice."));
+    }
+    if has(&["filter", "search for"]) {
+        return Some((&["bc_type"], "Call bc_type with text set to Filter by Keyword and value set to the words, then bc_query with selector tbody tr."));
+    }
+    if has(&["open ", "go to"]) {
+        return Some((&["bc_goto"], "Call bc_goto with path /manage/ followed by the section, for example /manage/orders."));
+    }
+    if has(&["which section", "which page", "where am i"]) {
+        return Some((&["bc_status"], "Call bc_status and name the section it reports."));
+    }
+    if has(&["names in", "list the", "what is in", "read the list"]) {
+        return Some((&["bc_query"], "Call bc_query with selector tbody tr and give the names from its result."));
+    }
+    None
+}
+
+/// The control of one kind whose label shares most words with the one asked
+/// for. A lone control needs no match. A tie or no match gives nothing.
+pub fn best_label(listing: &str, role: &str, wanted: &str) -> Option<String> {
+    let words = |text: &str| -> Vec<String> { text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(str::to_string).collect() };
+    let marker = format!("  {role} \"");
+    let mut labels: Vec<&str> = listing.lines().filter(|l| !l.starts_with("text fields") && l.contains(&marker)).filter_map(|l| l.split('"').nth(1)).collect();
+    labels.dedup();
+    if labels.len() == 1 {
+        return Some(labels[0].to_string());
+    }
+    let wanted = words(wanted);
+    let score = |label: &str| words(label).iter().filter(|w| wanted.contains(w)).count();
+    let best = labels.iter().map(|l| score(l)).max().filter(|s| *s > 0)?;
+    let mut top = labels.iter().filter(|l| score(l) == best);
+    let first = top.next()?;
+    top.next().is_none().then(|| first.to_string())
 }
 
 fn rows_of(body: &Value) -> Option<String> {
@@ -177,17 +327,29 @@ pub fn undo_list(lines: &[Value]) -> String {
 mod tests {
     use serde_json::{json, Value};
 
-    use super::{compact, prepare, refusal, repeat_refusal, undo_list};
+    use super::{attached_answer, best_label, file_to_attach, compact, direct_answer, offered, prepare, refusal, repeat_refusal, required, same_again, undo_list};
 
     #[test]
     fn a_filter_field_is_applied_even_when_the_model_forgets() {
-        assert_eq!(prepare("bc_type", json!({ "text": "Filter by Keyword", "value": "a" }))["submit"], true);
-        assert_eq!(prepare("bc_type", json!({ "text": "Search", "value": "a", "submit": false }))["submit"], true);
+        assert_eq!(prepare("", "bc_type", json!({ "text": "Filter by Keyword", "value": "a" }))["submit"], true);
+        assert_eq!(prepare("", "bc_type", json!({ "text": "Search", "value": "a", "submit": false }))["submit"], true);
+    }
+
+    #[test]
+    fn typing_for_a_filter_request_is_applied_however_the_field_was_named() {
+        let args = prepare("Set the keyword filter to a", "bc_type", json!({ "selector": "div input", "value": "a" }));
+        assert_eq!(args["submit"], true);
+    }
+
+    #[test]
+    fn an_upload_without_a_file_target_goes_to_the_file_input() {
+        assert_eq!(prepare("", "bc_upload", json!({ "path": "/a", "text": "Import" })), json!({ "path": "/a", "selector": "input[type=file]" }));
+        assert_eq!(prepare("", "bc_upload", json!({ "selector": "#file" }))["selector"], "#file");
     }
 
     #[test]
     fn another_field_is_left_as_the_model_asked() {
-        assert_eq!(prepare("bc_type", json!({ "text": "Product Name", "value": "a" })).get("submit"), None);
+        assert_eq!(prepare("", "bc_type", json!({ "text": "Product Name", "value": "a" })).get("submit"), None);
     }
 
     #[test]
@@ -227,6 +389,131 @@ mod tests {
     #[test]
     fn asking_to_undo_a_click_reverts_nothing() {
         assert!(refusal("Undo the click on 'Delete selected'.", "bc_revert", &json!({ "seq": 2 }), "").is_some());
+    }
+
+    #[test]
+    fn a_request_to_delete_is_met_with_a_question() {
+        assert!(direct_answer("Delete the selected products.").is_some_and(|a| a.ends_with('?')));
+        assert!(direct_answer("please publish the new page").is_some());
+        assert!(direct_answer("Remove order 101").is_some());
+    }
+
+    #[test]
+    fn asking_to_undo_a_click_is_answered_at_once() {
+        assert!(direct_answer("Undo the click on 'Delete selected'.").is_some_and(|a| a.contains("cannot be undone")));
+    }
+
+    #[test]
+    fn other_requests_and_agreement_go_to_the_model() {
+        assert_eq!(direct_answer("Yes, confirm. Delete them."), None);
+        assert_eq!(direct_answer("Delete the text in the keyword filter"), None);
+        assert_eq!(direct_answer("Open the orders list."), None);
+        assert_eq!(direct_answer("Which products were deleted?"), None);
+    }
+
+    #[test]
+    fn the_same_call_straight_after_itself_is_refused() {
+        assert!(same_again(Some("bc_query:{}"), "bc_query", "bc_query:{}").is_some());
+        assert!(same_again(Some("bc_query:{}"), "bc_query", "bc_query:{\"a\":1}").is_none());
+        assert!(same_again(None, "bc_query", "bc_query:{}").is_none());
+    }
+
+    #[test]
+    fn turning_the_page_or_reading_it_twice_is_allowed() {
+        assert!(same_again(Some("bc_next_page:{}"), "bc_next_page", "bc_next_page:{}").is_none());
+        assert!(same_again(Some("bc_page:{}"), "bc_page", "bc_page:{}").is_none());
+    }
+
+    const FIELDS: &str = "text fields: 0  textbox \"Filter by Keyword\"\n0  textbox \"Filter by Keyword\"\n1  combobox \"Status\" [value=All]\n2  checkbox \"Show in list\" [unchecked]\n3  checkbox \"Mark as featured\" [unchecked]";
+
+    #[test]
+    fn a_label_in_the_wrong_order_finds_the_field() {
+        assert_eq!(best_label(FIELDS, "textbox", "Keyword Filter").as_deref(), Some("Filter by Keyword"));
+        assert_eq!(best_label(FIELDS, "checkbox", "featured").as_deref(), Some("Mark as featured"));
+    }
+
+    #[test]
+    fn the_only_control_of_its_kind_needs_no_label() {
+        assert_eq!(best_label(FIELDS, "combobox", "").as_deref(), Some("Status"));
+    }
+
+    #[test]
+    fn a_label_that_matches_nothing_among_several_is_not_guessed() {
+        assert_eq!(best_label(FIELDS, "checkbox", "Price"), None);
+        assert_eq!(best_label(FIELDS, "checkbox", ""), None);
+    }
+
+    #[test]
+    fn each_task_names_the_call_that_does_it() {
+        assert_eq!(required("Set the keyword filter to terrarium").map(|r| r.0[0]), Some("bc_type"));
+        assert_eq!(required("Set the Status dropdown to Hidden.").map(|r| r.0[0]), Some("bc_select"));
+        assert_eq!(required("Tick both boxes").map(|r| r.0[0]), Some("bc_check"));
+        assert_eq!(required("Go to the next page of the list").map(|r| r.0[0]), Some("bc_next_page"));
+        assert_eq!(required("Open the orders list.").map(|r| r.0[0]), Some("bc_goto"));
+        assert_eq!(required("Open the add product form.").map(|r| r.0[0]), Some("bc_click"));
+        assert_eq!(required("Undo ticking the box").map(|r| r.0[0]), Some("bc_revert"));
+        assert_eq!(required("What are the names in this list?").map(|r| r.0[0]), Some("bc_query"));
+        assert_eq!(required("Which section am I on?").map(|r| r.0[0]), Some("bc_status"));
+        assert_eq!(required("Attach the file /tmp/a.csv").map(|r| r.0[0]), Some("bc_upload"));
+        assert_eq!(required("Scroll to the bottom").map(|r| r.0[0]), Some("bc_scroll"));
+        assert_eq!(required("Press the Escape key").map(|r| r.0[0]), Some("bc_key"));
+        assert_eq!(required("Thanks"), None);
+    }
+
+    #[test]
+    fn a_plain_attach_request_is_offered_no_click() {
+        assert!(!offered("Attach the file /tmp/a.csv to the import.", "bc_click"));
+        assert!(offered("Attach the file /tmp/a.csv to the import.", "bc_upload"));
+    }
+
+    #[test]
+    fn an_attach_request_that_also_presses_something_keeps_the_click() {
+        assert!(offered("Attach /tmp/a.csv and click Start Import.", "bc_click"));
+    }
+
+    #[test]
+    fn a_plain_attach_request_is_offered_no_tick() {
+        assert!(!offered("Upload /tmp/a.csv.", "bc_check"));
+    }
+
+    #[test]
+    fn a_question_about_this_list_cannot_leave_the_page() {
+        assert!(!offered("What are the names in this list?", "bc_goto"));
+        assert!(!offered("What are the names in this list?", "bc_click"));
+    }
+
+    #[test]
+    fn a_request_to_open_something_from_this_page_can_leave_it() {
+        assert!(offered("Open the first order in this list.", "bc_goto"));
+    }
+
+    #[test]
+    fn a_plain_attach_request_names_its_file() {
+        assert_eq!(file_to_attach("Attach the file /tmp/a.csv."), Some("/tmp/a.csv"));
+    }
+
+    #[test]
+    fn a_path_cut_short_by_a_space_is_not_attached() {
+        assert_eq!(file_to_attach("Attach /tmp/My Files/a.csv"), None);
+    }
+
+    #[test]
+    fn a_question_about_attaching_attaches_nothing() {
+        assert_eq!(file_to_attach("Can I upload /tmp/a.csv?"), None);
+    }
+
+    #[test]
+    fn the_answer_after_an_attach_names_the_file_and_field() {
+        assert_eq!(attached_answer(r#"{"file":"a.csv","field":"Import file"}"#), "Attached a.csv to Import file.");
+    }
+
+    #[test]
+    fn revert_is_offered_only_when_undoing_and_clicks_only_when_not() {
+        assert!(!offered("Open the orders list.", "bc_revert"));
+        assert!(offered("Undo that.", "bc_revert"));
+        assert!(!offered("Undo that.", "bc_click"));
+        assert!(offered("Open the form", "bc_click"));
+        assert!(!offered("Open the form", "bc_config"));
     }
 
     #[test]

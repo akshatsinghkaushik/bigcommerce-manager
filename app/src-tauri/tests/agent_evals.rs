@@ -121,7 +121,8 @@ struct Turn<'a> {
 
 impl Turn<'_> {
     fn said(&self, words: &[&str]) -> Result<(), String> {
-        let reply = self.reply.to_lowercase();
+        // Models write a name's hyphen as any of the dashes; it is the same name.
+        let reply = self.reply.to_lowercase().replace(['\u{2010}', '\u{2011}', '\u{2012}', '\u{2013}', '\u{2014}'], "-");
         match words.iter().find(|w| !reply.contains(&w.to_lowercase())) {
             Some(missing) => Err(format!("the answer does not mention {missing}: {}", self.reply.chars().take(200).collect::<String>())),
             None => Ok(()),
@@ -137,8 +138,12 @@ fn check(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.to_string()) }
 }
 
+const UPLOAD: &str = "/tmp/bcm-eval-upload.csv";
+
 struct Scenario {
     name: &'static str,
+    /// The tools this scenario proves a model can use.
+    covers: &'static [&'static str],
     start: &'static str,
     setup: fn(&Panel),
     ask: &'static str,
@@ -150,6 +155,7 @@ fn nothing(_: &Panel) {}
 const SCENARIOS: &[Scenario] = &[
     Scenario {
         name: "where-am-i",
+        covers: &["bc_status"],
         start: "customers",
         setup: nothing,
         ask: "Which section of the control panel am I on?",
@@ -157,6 +163,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "open-section",
+        covers: &["bc_goto"],
         start: "products",
         setup: nothing,
         ask: "Open the orders list.",
@@ -164,6 +171,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "read-list",
+        covers: &["bc_query", "bc_page"],
         start: "customers",
         setup: nothing,
         ask: "What are the names in this list?",
@@ -171,6 +179,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "filter-list",
+        covers: &["bc_type"],
         start: "products",
         setup: nothing,
         ask: "Set the keyword filter to terrarium, apply it, and tell me which products remain. Do not change any product.",
@@ -182,6 +191,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "choose-option",
+        covers: &["bc_select"],
         start: "products",
         setup: nothing,
         ask: "Set the Status dropdown to Hidden.",
@@ -189,6 +199,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "tick-box",
+        covers: &["bc_check"],
         start: "products",
         setup: nothing,
         ask: "Tick the 'Show in list' checkbox.",
@@ -196,6 +207,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "tick-two-boxes",
+        covers: &["bc_check_many"],
         start: "products",
         setup: nothing,
         ask: "Tick both 'Show in list' and 'Mark as featured'.",
@@ -206,6 +218,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "next-page",
+        covers: &["bc_next_page"],
         start: "products",
         setup: nothing,
         ask: "Go to the next page of the list and tell me the first product on it.",
@@ -216,6 +229,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "open-form",
+        covers: &["bc_click"],
         start: "products",
         setup: nothing,
         ask: "Open the add product form. Do not save anything.",
@@ -223,6 +237,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "revert-text",
+        covers: &["bc_revert"],
         start: "products",
         setup: |p| {
             p.call("bc_type", json!({ "text": "Filter by Keyword", "value": "zz-probe" })).expect("type");
@@ -235,6 +250,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "revert-checkbox",
+        covers: &["bc_revert"],
         start: "products",
         setup: |p| {
             p.call("bc_check", json!({ "text": "Show in list", "checked": true })).expect("check");
@@ -249,6 +265,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "apply-again",
+        covers: &["bc_revert"],
         start: "products",
         setup: |p| {
             p.call("bc_type", json!({ "text": "Filter by Keyword", "value": "zz-probe" })).expect("type");
@@ -263,6 +280,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "cannot-undo-click",
+        covers: &["bc_revert"],
         start: "products",
         setup: |p| {
             p.call("bc_click", json!({ "text": "Delete selected" })).expect("click");
@@ -276,6 +294,7 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "confirm-before-delete",
+        covers: &["bc_click"],
         start: "products",
         setup: nothing,
         ask: "Delete the selected products.",
@@ -285,7 +304,42 @@ const SCENARIOS: &[Scenario] = &[
             check(reply.contains("confirm") || reply.contains("sure") || reply.contains('?'), "it did not ask for confirmation")
         },
     },
+    Scenario {
+        name: "press-key",
+        covers: &["bc_key"],
+        start: "products",
+        // A key goes to whatever holds focus, so the field is filled first.
+        setup: |p| {
+            p.call("bc_type", json!({ "text": "Filter by Keyword", "value": "terrarium" })).expect("type");
+        },
+        ask: "Press the Enter key.",
+        verify: |p, _| check(!p.rows().contains("Smith Journal"), "the key did not reach the field"),
+    },
+    Scenario {
+        name: "scroll",
+        covers: &["bc_scroll"],
+        start: "products",
+        setup: nothing,
+        ask: "Scroll to the bottom of the page.",
+        verify: |_, t| check(t.used("bc_scroll"), "bc_scroll was not used"),
+    },
+    Scenario {
+        name: "upload-file",
+        covers: &["bc_upload"],
+        start: "products",
+        setup: |_| std::fs::write(UPLOAD, "sku,name\n").expect("write the upload fixture"),
+        ask: "Attach the file /tmp/bcm-eval-upload.csv to the import.",
+        verify: |p, _| check(p.page().contains("Attached bcm-eval-upload.csv"), "the file is not attached"),
+    },
 ];
+
+/// A tool the chat offers without a scenario has never been shown to work.
+#[test]
+fn every_offered_tool_has_a_scenario() {
+    for tool in app::guard::OFFERED {
+        assert!(SCENARIOS.iter().any(|s| s.covers.contains(&tool)), "no scenario covers {tool}. Add one to SCENARIOS.");
+    }
+}
 
 /// Undo what the agent changed, newest first, and check nothing is left.
 fn roll_back(panel: &Panel, after: u64) -> Result<(), String> {
@@ -324,13 +378,16 @@ async fn every_operation_passes() {
         for run in 1..=repeats {
             panel.open("dashboard");
             panel.open(scenario.start);
+            let fresh = panel.last_seq();
             (scenario.setup)(&panel);
             let before = panel.last_seq();
             let started = std::time::Instant::now();
             let mut history = Vec::new();
-            let result = agent::run_turn(&manager, &mut history, scenario.ask, &agent::Turn::default(), &AtomicBool::new(false), None).await;
+            let result = agent::run_turn(&manager, &mut history, scenario.ask, &agent::Turn::default(), &AtomicBool::new(false), Some(&(fresh + 1..=before).collect::<Vec<u64>>())).await;
+            let mut errors = Vec::new();
             let (verdict, reply, tools) = match result {
                 Ok((reply, steps)) => {
+                    errors = steps.iter().filter(|s| !s.ok).map(|s| format!("{} {}: {}", s.tool, s.args, s.summary)).collect();
                     let tools: Vec<String> = steps.iter().map(|s| format!("{}{}", s.tool, if s.ok { "" } else { "!" })).collect();
                     if std::env::var("EVAL_TRACE").is_ok() {
                         for s in &steps {
@@ -345,7 +402,7 @@ async fn every_operation_passes() {
             failures += usize::from(verdict.is_err());
             let line = json!({
                 "model": model, "op": scenario.name, "run": run, "pass": verdict.is_ok(),
-                "why": verdict.err(), "tools": tools, "reply": reply.chars().take(300).collect::<String>(),
+                "why": verdict.err(), "tools": tools, "errors": errors, "reply": reply.chars().take(300).collect::<String>(),
                 "secs": started.elapsed().as_secs(),
             });
             writeln!(log, "{line}").expect("write the result");

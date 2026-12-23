@@ -93,10 +93,27 @@ One list, `CATALOG` in `models.rs`, describes every model. The choice is saved i
 A download writes to a `.part` file and renames it at the end. A file counts as
 present at 95% of its published size.
 
+Every model on offer must pass every operation 15 times, so none is marked as
+better tested than another.
+
 | Test | Command | Needs |
 | --- | --- | --- |
-| Every operation, per model | `scripts/eval-models.sh -n 3 <id>...` | the model files. No store |
+| Every operation, every model | `scripts/eval-models.sh -n 15 all` | the model files. No store |
 | Turns on a real store | `BC_E2E=1 cargo test --release --test agent_loop` | a signed-in store and a running server |
+
+What the app does so a small model cannot get it wrong:
+
+| Model habit | What the app does |
+| --- | --- |
+| leaves out Enter on a filter | presses it |
+| names a field nearly right | finds the field and repeats the call |
+| answers without reading the list | reads it and hands over the rows |
+| says a task is done without doing it | tells it to make the call |
+| clicks to "undo", or deletes unasked | refuses the call, or asks you |
+| repeats one call over and over | refuses the repeat, caps the turn |
+| reads the page again and again | withholds the page read for one step |
+| leaves the page to answer a question about it | offers only tools that read |
+| clicks or ticks a file field | offers no control for a plain attach request, and attaches the file itself if the model does not |
 
 ## What the app does for you
 

@@ -11,12 +11,17 @@ use std::sync::Mutex;
 
 use serde_json::{json, Value};
 
-use super::guard::{compact, prepare, refusal, repeat_refusal, undo_list, OFFERED};
+use super::guard::{attached_answer, best_label, compact, direct_answer, file_to_attach, offered, only_attaches, prepare, refusal, repeat_refusal, required, same_again, undo_list};
 use super::llama::endpoint;
 use super::live;
 use super::mcp::Manager;
 
 const MAX_STEPS: usize = 12;
+/// One reply can carry many calls, so calls are capped as well as replies.
+const MAX_CALLS: usize = 16;
+/// Calls a plain attach request gets before the app attaches the file itself.
+const WANDERED: usize = 4;
+const ROWS: &str = "tbody tr";
 
 const SYSTEM: &str = "You operate the BigCommerce control panel with the tools you are given. \
 Do the task with tools, then answer in one or two sentences.\n\n\
@@ -36,11 +41,11 @@ and try a different call, using bc_page to see the page. Before anything that de
 sends, ask the user to confirm and do nothing until they do.";
 
 /// MCP tools are already JSON Schema; the OpenAI shape needs them wrapped.
-fn tool_specs(tools: &[Value]) -> Value {
+fn tool_specs(tools: &[Value], request: &str) -> Value {
     Value::Array(
         tools
             .iter()
-            .filter(|t| t["name"].as_str().is_some_and(|n| OFFERED.contains(&n)))
+            .filter(|t| t["name"].as_str().is_some_and(|n| offered(request, n)))
             .filter_map(|t| {
                 Some(json!({
                     "type": "function",
@@ -128,10 +133,69 @@ impl Drop for Running<'_> {
     }
 }
 
+/// A model that has read the page twice running is going round in circles, so
+/// for one step it has to act or answer.
+fn without_a_third_read(mut specs: Value, steps: &[Step]) -> Value {
+    let looping = steps.len() >= 2 && steps[steps.len() - 2..].iter().all(|s| s.tool == "bc_page");
+    if let Some(list) = specs.as_array_mut().filter(|_| looping) {
+        list.retain(|t| t["function"]["name"] != "bc_page");
+    }
+    specs
+}
+
 /// Should this call be refused as a repeat of one that already failed? Never
 /// the page read: it is the recovery the refusal asks for.
 fn repeats_failure(failed: &[String], name: &str, key: &str) -> bool {
     name != "bc_page" && failed.contains(&key.to_string())
+}
+
+/// A call the app makes itself, shown in the turn like any other.
+fn app_call(manager: &Manager, turn: &Turn, name: &str, args: Value) -> Result<(Step, String), String> {
+    let index = turn.opened(name, &args);
+    let started = std::time::Instant::now();
+    let (text, ok) = match manager.with(|m| m.call(name, args.clone()))? {
+        Ok(text) => (text, true),
+        Err(text) => (text, false),
+    };
+    turn.closed(index, ok, &text, started.elapsed().as_millis() as u64);
+    let step = Step { tool: name.to_string(), args, ok, summary: text.chars().take(400).collect() };
+    Ok((step, text))
+}
+
+/// The app attaches the file a plain attach request names, shown to the model
+/// as its own call. Gives the answer to end the turn with when it worked.
+fn attach(manager: &Manager, turn: &Turn, path: &str, history: &mut Vec<Value>, steps: &mut Vec<Step>) -> Result<Option<String>, String> {
+    let args = json!({ "selector": "input[type=file]", "path": path });
+    let (step, result) = app_call(manager, turn, "bc_upload", args.clone())?;
+    let attached = step.ok;
+    steps.push(step);
+    history.push(json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "app_upload", "type": "function", "function": { "name": "bc_upload", "arguments": args.to_string() } }] }));
+    history.push(json!({ "role": "tool", "tool_call_id": "app_upload", "content": compact(&result) }));
+    Ok(attached.then(|| {
+        let answer = attached_answer(&result);
+        history.push(json!({ "role": "assistant", "content": answer }));
+        answer
+    }))
+}
+
+/// A model often names a field nearly right, or not at all. Find the field it
+/// meant on the page and make the call again.
+fn with_real_label(manager: &Manager, name: &str, args: &Value) -> Result<Option<Result<String, String>>, String> {
+    let role = match name {
+        "bc_type" => "textbox",
+        "bc_select" => "combobox",
+        "bc_check" => "checkbox",
+        _ => return Ok(None),
+    };
+    let Ok(listing) = manager.with(|m| m.call("bc_page", json!({ "mode": "elements" })))? else { return Ok(None) };
+    let Some(label) = best_label(&listing, role, args["text"].as_str().unwrap_or("")) else { return Ok(None) };
+    let mut again = args.clone();
+    if let Some(map) = again.as_object_mut() {
+        map.remove("ref");
+        map.remove("selector");
+        map.insert("text".into(), json!(label));
+    }
+    Ok(Some(manager.with(|m| m.call(name, again))?))
 }
 
 /// One user turn: model, tools, model again, until it answers, is stopped, or
@@ -155,10 +219,18 @@ pub async fn run_turn(
         lines.retain(|l| l["seq"].as_u64().is_some_and(|seq| mine.contains(&seq)));
     }
     let earlier = undo_list(&lines);
-    let content = if earlier.is_empty() { user_text.to_string() } else { format!("{user_text}\n\n{earlier}") };
+    // Listed only when asked to undo: otherwise a small model starts undoing.
+    let undoing = required(user_text).is_some_and(|r| r.0.contains(&"bc_revert"));
+    let content = if earlier.is_empty() || !undoing { user_text.to_string() } else { format!("{user_text}\n\n{earlier}") };
     history.push(json!({ "role": "user", "content": content }));
+    if let Some(answer) = direct_answer(user_text) {
+        history.push(json!({ "role": "assistant", "content": answer }));
+        return Ok((answer, Vec::new()));
+    }
     let mut listing = String::new();
     let mut reverted = 0;
+    let mut last: Option<String> = None;
+    let mut reminders = 0;
     let mut steps = Vec::new();
     // A small model will happily repeat a call that just failed; the same
     // arguments will fail again. Refuse the repeat so it has to re-read.
@@ -168,15 +240,25 @@ pub async fn run_turn(
         if stop.load(Ordering::SeqCst) {
             return Ok((stopped(&steps), steps));
         }
+        // A model that wanders instead of attaching never gives up either.
+        if steps.len() >= WANDERED && reminders < 2 && !steps.iter().any(|s: &Step| s.ok && s.tool == "bc_upload") {
+            if let Some(path) = file_to_attach(user_text) {
+                reminders += 1;
+                if let Some(answer) = attach(manager, turn, path, history, &mut steps)? {
+                    return Ok((answer, steps));
+                }
+            }
+        }
         turn.thinking.store(true, Ordering::SeqCst);
         let mut messages = vec![json!({ "role": "system", "content": SYSTEM })];
         messages.extend(history.iter().cloned());
         let body = json!({
             "model": "local",
             "messages": messages,
-            "tools": tool_specs(&tools),
+            "tools": without_a_third_read(tool_specs(&tools, user_text), &steps),
             "tool_choice": "auto",
             "temperature": 0.2,
+            "max_tokens": 1024,
             // A thinking model spends minutes a turn on these small steps.
             "chat_template_kwargs": { "enable_thinking": false },
         });
@@ -195,15 +277,49 @@ pub async fn run_turn(
             .pointer("/choices/0/message")
             .cloned()
             .ok_or_else(|| format!("unexpected model reply: {reply}"))?;
+        let mut message = message;
+        if let Some(made) = message["tool_calls"].as_array_mut() {
+            made.truncate(MAX_CALLS.saturating_sub(steps.len()));
+        }
         history.push(message.clone());
 
         let calls = message.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
         if calls.is_empty() {
             let text = message.get("content").and_then(Value::as_str).unwrap_or("").to_string();
+            if let Some((needed, how)) = required(user_text) {
+                let done = steps.iter().any(|s: &Step| s.ok && needed.contains(&s.tool.as_str()));
+                // A read changes nothing, so the app does it rather than ask again.
+                if !done && reminders < 2 && needed.contains(&"bc_query") {
+                    reminders += 1;
+                    let args = json!({ "selector": ROWS });
+                    let (step, result) = app_call(manager, turn, "bc_query", args.clone())?;
+                    steps.push(step);
+                    // Shown to the model as its own call, in place of the answer
+                    // that made none: a note about the app only confused it.
+                    history.pop();
+                    history.push(json!({ "role": "assistant", "content": "", "tool_calls": [{ "id": "app_read", "type": "function", "function": { "name": "bc_query", "arguments": args.to_string() } }] }));
+                    history.push(json!({ "role": "tool", "tool_call_id": "app_read", "content": compact(&result) }));
+                    continue;
+                }
+                // The request names the file, so a model that gave up is not asked again.
+                if let (false, true, Some(path)) = (done, reminders < 2, file_to_attach(user_text)) {
+                    reminders += 1;
+                    history.pop();
+                    if let Some(answer) = attach(manager, turn, path, history, &mut steps)? {
+                        return Ok((answer, steps));
+                    }
+                    continue;
+                }
+                if !done && reminders < 2 {
+                    reminders += 1;
+                    history.push(json!({ "role": "user", "content": format!("That is not done yet: no call has carried it out. {how}") }));
+                    continue;
+                }
+            }
             return Ok((text, steps));
         }
 
-        for call in calls {
+        for call in calls.into_iter().take(MAX_CALLS.saturating_sub(steps.len())) {
             if stop.load(Ordering::SeqCst) {
                 return Ok((stopped(&steps), steps));
             }
@@ -213,11 +329,14 @@ pub async fn run_turn(
                 .and_then(Value::as_str)
                 .and_then(|s| serde_json::from_str(s).ok())
                 .unwrap_or(json!({}));
-            let args = prepare(&name, args);
+            let args = prepare(user_text, &name, args);
             let key = format!("{name}:{}", args);
             let index = turn.opened(&name, &args);
             let started = std::time::Instant::now();
-            let blocked = refusal(user_text, &name, &args, &listing).or_else(|| repeat_refusal(user_text, &name, reverted));
+            let blocked = refusal(user_text, &name, &args, &listing)
+                .or_else(|| repeat_refusal(user_text, &name, reverted))
+                .or_else(|| same_again(last.as_deref(), &name, &key));
+            last = Some(key.clone());
             let (text, ok) = if let Some(why) = blocked {
                 (why, false)
             } else if repeats_failure(&failed, &name, &key) {
@@ -228,7 +347,11 @@ pub async fn run_turn(
             } else {
                 match manager.with(|m| m.call(&name, args.clone()))? {
                     Ok(text) => (text, true),
-                    Err(text) => (text, false),
+                    Err(text) => match with_real_label(manager, &name, &args)? {
+                        Some(Ok(text)) => (text, true),
+                        Some(Err(text)) => (text, false),
+                        None => (text, false),
+                    },
                 }
             };
             if ok {
@@ -246,6 +369,13 @@ pub async fn run_turn(
                     "{text}\nHint: pass text with the field's visible label from bc_page (for example \"Filter by Keyword\") instead of a ref."
                 );
             }
+            // A filter or a page turn changes the rows, so they are read at once:
+            // a model that read before acting would answer from the old ones.
+            if ok && (name == "bc_next_page" || (name == "bc_type" && args["submit"] == true)) {
+                if let Ok(rows) = manager.with(|m| m.call("bc_query", json!({ "selector": ROWS })))? {
+                    text = format!("{}\nThe list now shows:\n{}", compact(&text), compact(&rows));
+                }
+            }
             turn.closed(index, ok, &text, started.elapsed().as_millis() as u64);
             steps.push(Step {
                 tool: name.clone(),
@@ -262,8 +392,15 @@ pub async fn run_turn(
             history.push(json!({
                 "role": "tool",
                 "tool_call_id": call.get("id").cloned().unwrap_or(Value::Null),
-                "content": compact(&text),
+                "content": if text.contains("The list now shows:") { text.clone() } else { compact(&text) },
             }));
+            // Nothing else was asked for, and a model left to carry on often
+            // reloads the page and loses the file.
+            if ok && name == "bc_upload" && only_attaches(user_text) {
+                let answer = attached_answer(&text);
+                history.push(json!({ "role": "assistant", "content": answer }));
+                return Ok((answer, steps));
+            }
         }
     }
     Ok((
@@ -300,7 +437,24 @@ pub fn run_artifacts() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::repeats_failure;
+    use super::{repeats_failure, without_a_third_read, Step};
+    use serde_json::json;
+
+    fn read() -> Step {
+        Step { tool: "bc_page".to_string(), args: json!({}), ok: true, summary: String::new() }
+    }
+
+    #[test]
+    fn a_third_page_read_in_a_row_is_not_offered() {
+        let specs = json!([{ "function": { "name": "bc_page" } }, { "function": { "name": "bc_select" } }]);
+        assert_eq!(without_a_third_read(specs, &[read(), read()]), json!([{ "function": { "name": "bc_select" } }]));
+    }
+
+    #[test]
+    fn a_second_page_read_is_still_offered() {
+        let specs = json!([{ "function": { "name": "bc_page" } }]);
+        assert_eq!(without_a_third_read(specs.clone(), &[read()]), specs);
+    }
 
     #[test]
     fn a_failed_call_is_refused_but_bc_page_and_other_args_are_not() {

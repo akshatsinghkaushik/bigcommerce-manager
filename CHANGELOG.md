@@ -5,6 +5,23 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Every model on offer does every operation.** Each one is run through each
+  operation 15 times against a local copy of the control panel, with every
+  change reverted afterwards. The app now fills in what small models leave out
+  and reads the list for them when they do not. Granite 4.1 3B joins the list.
+  ![Choosing a model](docs/media/changelog/models.gif)
+
+- **Attaching a file works on every model.** A request that only attaches a file
+  touches no other control, and the app attaches it if the model does not. (no
+  visible change beyond the reply)
+
+- **A question about the page stays on it.** "What are the names in this list?"
+  can only read, so the model cannot wander to another list and answer from that.
+  (no visible change)
+
+- **Model rows carry no test labels.** They show size and licence, since all of
+  them have to pass the same tests. (Shown in the clip above.)
+
 - **The title bar lines up with the window buttons.** On macOS it is now 28px,
   so the logo and name sit level with the close and minimise buttons. (too small
   to show: a 16px height change)

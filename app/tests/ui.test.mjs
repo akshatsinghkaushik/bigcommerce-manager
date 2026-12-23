@@ -329,3 +329,11 @@ test('on macOS the title sits level with the window buttons, in a 28px bar', asy
     assert.ok(Math.abs(box.y + box.height / 2 - 14) <= 1, `${selector} is centred at ${box.y + box.height / 2}`);
   }
 });
+
+test('no model row claims more or less than another', async () => {
+  await open();
+  await page.click('#settings-btn');
+  await page.click('#stab-model');
+  await page.waitForFunction(() => document.querySelectorAll('#model-list .choice').length > 1);
+  assert.doesNotMatch(await page.locator('#model-list').textContent(), /tested|chat test|Passed|Failed/i);
+});

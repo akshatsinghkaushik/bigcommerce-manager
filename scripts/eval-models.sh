@@ -44,6 +44,8 @@ for model in "${models[@]}"; do
   done
   out="$PWD/evals/results/$model.jsonl"
   : > "$out"
+  # A fresh browser profile and run per model, so one cannot upset the next.
+  export BC_PROFILE="$scratch/$model-profile" BC_SESSIONS_ROOT="$scratch/$model-sessions"
   (cd app/src-tauri && EVAL_OUT="$out" EVAL_MODEL="$model" EVAL_REPEATS="$repeats" \
     env EVAL_OPS="$ops" cargo test --release -q --test agent_evals -- --nocapture > "$PWD/../../evals/results/$model.log" 2>&1) || failed=1
   kill $pid 2>/dev/null

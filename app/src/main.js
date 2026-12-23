@@ -43,12 +43,12 @@ const mock = {
 };
 
 const CATALOG = [
-  { id: 'qwen2.5-7b-instruct', name: 'Qwen2.5 7B Instruct', bytes: 4683074240, licence: 'Apache 2.0', tests: 'passed-task-turns', note: 'The default. The smallest model that passed the app\'s chat tests when they were written.', present: true, sizeBytes: 4683074240 },
-  { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', bytes: 2740937888, licence: 'Apache 2.0', tests: 'untested', note: 'Newer than the default and less than half the size. Needs a current llama.cpp server.', present: true, sizeBytes: 2740937888 },
-  { id: 'qwen3-4b-instruct', name: 'Qwen3 4B Instruct (2507)', bytes: 2497281120, licence: 'Apache 2.0', tests: 'untested', note: 'Answers in one pass with no thinking step, so its turns are short.', present: false, sizeBytes: 0 },
-  { id: 'ministral-3-3b-instruct', name: 'Ministral 3 3B Instruct', bytes: 2146497824, licence: 'Apache 2.0', tests: 'untested', note: 'Built for tool calling. Its maker says to keep the tool list short and the temperature low.', present: false, sizeBytes: 0 },
-  { id: 'gemma-4-e2b-it', name: 'Gemma 4 E2B', bytes: 3106738272, licence: 'Gemma Terms of Use', tests: 'untested', note: 'Google\'s small model with function calling. Its licence adds use restrictions the Apache models do not have.', present: false, sizeBytes: 0 },
-  { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', bytes: 5680522464, licence: 'Apache 2.0', tests: 'untested', note: 'The most capable option here and the slowest. For a machine with more memory than a laptop has.', present: false, sizeBytes: 0 },
+  { id: 'qwen2.5-7b-instruct', name: 'Qwen2.5 7B Instruct', bytes: 4683074240, licence: 'Apache 2.0', note: 'A local model.', present: true, sizeBytes: 4683074240 },
+  { id: 'qwen3.5-4b', name: 'Qwen3.5 4B', bytes: 2740937888, licence: 'Apache 2.0', note: 'A local model.', present: true, sizeBytes: 2740937888 },
+  { id: 'qwen3-4b-instruct', name: 'Qwen3 4B Instruct (2507)', bytes: 2497281120, licence: 'Apache 2.0', note: 'A local model.', present: false, sizeBytes: 0 },
+  { id: 'ministral-3-3b-instruct', name: 'Ministral 3 3B Instruct', bytes: 2146497824, licence: 'Apache 2.0', note: 'A local model.', present: false, sizeBytes: 0 },
+  { id: 'gemma-4-e2b-it', name: 'Gemma 4 E2B', bytes: 3106738272, licence: 'Gemma Terms of Use', note: 'A local model.', present: false, sizeBytes: 0 },
+  { id: 'qwen3.5-9b', name: 'Qwen3.5 9B', bytes: 5680522464, licence: 'Apache 2.0', note: 'A local model.', present: false, sizeBytes: 0 },
 ];
 
 const mockStatus = () => {
@@ -278,7 +278,6 @@ const day = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short'
 const timeOf = (seconds) => clock.format(new Date(seconds * 1000));
 
 const text = (value) => String(value ?? '');
-const TESTS = { passed: 'Passed the app chat tests', 'passed-task-turns': 'Passed the task turns, not putting an action back', failed: 'Failed a chat test' };
 
 // ---------------------------------------------------------------- toasts
 
@@ -767,7 +766,6 @@ function renderModelPanel(status) {
     const tags = el('div', 'choice-tags');
     tags.append(el('span', 'tag', gb(choice.bytes)));
     tags.append(el('span', 'tag', choice.licence));
-    tags.append(el('span', `tag ${choice.tests === 'passed' ? 'ok' : 'accent'}`, TESTS[choice.tests] || 'Not yet tested in this app'));
     main.append(tags);
     row.append(main);
 
