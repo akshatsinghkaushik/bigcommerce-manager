@@ -306,7 +306,7 @@ dialog.sheet > .tab-panel { overflow: auto; padding: 16px 20px 8px; display: blo
 .choices { display: grid; gap: 8px; }
 .choice { border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); padding: 10px 12px; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; }
 .choice.current { border-color: var(--accent); }
-.choice > input { margin: 4px 0 0; accent-color: var(--accent); width: 16px; height: 16px; }
+.choice > input { margin: 0; accent-color: var(--accent); width: 24px; height: 24px; }
 .choice-name { font-weight: 600; }
 .choice-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .tag { font-size: 11px; border-radius: 999px; padding: 0 8px; background: var(--panel-3); color: var(--mut); white-space: nowrap; }

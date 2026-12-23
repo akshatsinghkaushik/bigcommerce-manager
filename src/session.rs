@@ -483,6 +483,7 @@ p.muted{{color:var(--mut);font-size:.85rem}}
             .iter()
             .filter(|l| l.get("ok").and_then(Value::as_bool) == Some(false))
             .collect();
+        let with_shot = lines.iter().filter(|l| l.get("screenshot").and_then(Value::as_str).is_some()).count();
         let mut out = String::new();
         out.push_str(&format!("# Run {}\n\n", self.dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default()));
         out.push_str(&format!("- store: {store}\n"));
@@ -491,7 +492,7 @@ p.muted{{color:var(--mut);font-size:.85rem}}
         out.push_str(&format!(
             "- outcome: {} steps, {} with a screenshot, {} failed\n",
             lines.len(),
-            self.steps,
+            with_shot,
             failures.len()
         ));
         out.push_str(&format!("- video: {}\n\n", if video { "video.mp4" } else { "none" }));
