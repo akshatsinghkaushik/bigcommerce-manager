@@ -38,6 +38,8 @@ wait_for() {
     i=$((i + 1))
   done
   echo "warning: $label never showed $needle" >&2
+  # Stop the run so the next command cannot append to the failed sample.
+  BC_SESSION_LABEL="$label" "$BIN" session stop >/dev/null 2>&1 || true
   return 1
 }
 

@@ -230,8 +230,8 @@ def main():
     error = None
     try:
         print("apply create set", flush=True)
-        apply(CREATE_SET)
         changed = True
+        apply(CREATE_SET)
         client = signed_in_client()
         r = client.call("bc_goto", {"path": "/manage/products/brands"})
         if r.startswith("ERR"):

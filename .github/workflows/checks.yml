@@ -25,6 +25,8 @@ jobs:
         run: cargo test
       - name: In-page classifiers
         run: node --test tests/probe.test.mjs
+      - name: Script checks
+        run: node --test tests/scripts.test.mjs
       - name: App logic
         working-directory: app
         run: |

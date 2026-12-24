@@ -183,8 +183,8 @@ def main():
     try:
         # The harness owns the permission editing; drive it rather than repeat it.
         for perms, label in ((CREATE_SET, "create"), (DELETE_SET, "delete"), (RESTORE_SET, "restore")):
-            apply(perms)
             changed = True
+            apply(perms)
             if label == "restore":
                 restored = True
             print(f"granted {label}: {', '.join(perms)}", flush=True)

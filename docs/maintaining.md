@@ -18,6 +18,10 @@ change.
 
 ## Release
 
+Pushing to `main` does not create a release. `.github/workflows/release.yml`
+runs only when a `v*` tag is pushed (or manually dispatched), so cut a release
+with the steps below.
+
 | Step | Do |
 | --- | --- |
 | 1 | bump `Cargo.toml`, `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, `app/package.json` (and the lock file) |

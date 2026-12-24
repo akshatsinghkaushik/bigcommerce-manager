@@ -1,0 +1,90 @@
+#!/bin/sh
+# Run the code review gate before every push (AGENTS.md step 7).
+# Bypass only with the user's explicit ok: git push --no-verify or BCM_SKIP_REVIEW=1.
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ "${BCM_SKIP_REVIEW:-}" = 1 ]; then
+  echo "pre-push: BCM_SKIP_REVIEW=1, skipping the code review gate" >&2
+  exit 0
+fi
+
+head_sha=$(git rev-parse HEAD)
+default_base=""
+resolve_default_base() {
+  if [ -z "$default_base" ]; then
+    if git rev-parse --verify -q origin/main >/dev/null; then
+      default_base=$(git rev-parse origin/main)
+    elif git rev-parse --verify -q main >/dev/null; then
+      default_base=$(git rev-parse main)
+    else
+      echo "pre-push: cannot determine a default base; create main or origin/main" >&2
+      exit 1
+    fi
+  fi
+}
+
+# Git passes the remote name and URL as the hook's two arguments; a direct-URL
+# push passes the URL in both, so the second argument is the destination.
+remote_url="${2:-}"
+if [ -z "$remote_url" ]; then
+  remote_url=$(git remote get-url "${1:-origin}" 2>/dev/null || true)
+fi
+case "$remote_url" in
+  git@github.com:*) pushed_repo=${remote_url#git@github.com:} ;;
+  https://github.com/*) pushed_repo=${remote_url#https://github.com/} ;;
+  ssh://git@github.com/*) pushed_repo=${remote_url#ssh://git@github.com/} ;;
+  *) pushed_repo="" ;;
+esac
+pushed_repo=${pushed_repo%.git}
+
+# git push supplies one line per ref: local ref, local sha, remote ref, remote sha.
+# Every pushed commit must be the checked-out HEAD: the gate validates and tests
+# the working tree, so a ref pushed from another checkout is refused, not skipped.
+reviewed=""
+records=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_ref:-}" ] && [ -n "${local_sha:-}" ] || continue
+  records=$((records + 1))
+  # Skip deletions; there is nothing new to review.
+  case "$local_sha" in 0000000000000000000000000000000000000000) continue ;; esac
+  # An annotated tag's local sha is the tag object; compare its peeled commit.
+  tip=$(git rev-parse --verify -q "${local_sha}^{commit}" 2>/dev/null || echo "$local_sha")
+  if [ "$tip" != "$head_sha" ]; then
+    echo "pre-push: $local_ref ($tip) is not the checked-out HEAD ($head_sha); check it out and push from there so the gate can review it" >&2
+    exit 1
+  fi
+  case "$remote_sha" in
+    0000000000000000000000000000000000000000|"")
+      resolve_default_base
+      base="$default_base"
+      ;;
+    *)
+      # A rebased or force-pushed branch has no remote tip in its history;
+      # fall back to the default base so the gate checks only outgoing changes.
+      if git merge-base --is-ancestor "$remote_sha" "$tip" 2>/dev/null; then
+        base="$remote_sha"
+      else
+        resolve_default_base
+        base="$default_base"
+      fi
+      ;;
+  esac
+  branch=""
+  case "$remote_ref" in
+    refs/heads/*) branch=${remote_ref#refs/heads/} ;;
+  esac
+  key="$base:$tip:$branch"
+  case " $reviewed " in
+    *" $key "*) continue ;;
+  esac
+  reviewed="$reviewed $key"
+  # Do not let the gate or its children consume the remaining ref records.
+  sh scripts/code-review.sh "$base" "$branch" "$pushed_repo" </dev/null
+done
+
+if [ "$records" = 0 ]; then
+  # Manual run with no refs on stdin: review HEAD against the default base.
+  resolve_default_base
+  sh scripts/code-review.sh "$default_base" </dev/null
+fi

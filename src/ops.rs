@@ -1221,7 +1221,10 @@ impl AdminOps {
                         format!("none of the checkboxes ({}) could be put back", names.join(", ")),
                     ));
                 }
-                let undone = undo_checked_many(Some(&Value::Array(kept.clone())));
+                let mut undone = undo_checked_many(Some(&Value::Array(kept.clone())));
+                // Reverting this revert must reopen the page the restoration
+                // happened on, not the page the original action started from.
+                undone["page"] = json!(self.last.url);
                 let summary = if failed.is_empty() {
                     format!("put back {} checkboxes", kept.len())
                 } else {

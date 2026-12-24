@@ -1,10 +1,11 @@
 #!/bin/sh
 # Three rules that are easy to forget and cheap to check:
 #   1. agent instructions and their per-client copies stay in sync
-#   2. behaviour changes carry a changelog line
+#   2. code changes carry a changelog line
 #   3. the docs still agree with the code
-# Bypass with `git commit --no-verify` only when the commit genuinely changes
-# no behaviour (a typo in a comment, a version bump).
+# Any commit that touches src/, app/src/ or app/src-tauri/src/ needs a
+# changelog bullet, even a behaviour-free one; the same rule runs in CI and in
+# the pre-push gate, so `--no-verify` only skips this local check.
 set -eu
 
 if ! sh scripts/sync-agents.sh --check >/dev/null; then

@@ -4,9 +4,10 @@
 #   scripts/check-change.sh staged
 #   scripts/check-change.sh <base ref>
 #
-# A behaviour change is not finished without a changelog line, and the docs
-# must still agree with the code. CI runs this on each pull request, so a clone
-# that has not turned on the commit hook is still covered.
+# A change touching code is not finished without a changelog line, and the docs
+# must still agree with the code. CI runs this on each pull request and the
+# pre-push gate on each push, so a clone that has not turned on the commit
+# hook is still covered.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -46,7 +47,7 @@ if [ "${1:-}" = staged ]; then
   git checkout-index -a --prefix="$tmp"/
   (cd "$tmp" && python3 scripts/check-docs.py && sh scripts/sync-agents.sh --check >/dev/null)
   changed=$(git diff --cached --name-only)
-  old_ref="HEAD"
+  old_ref="HEAD:CHANGELOG.md"
   new_ref=":CHANGELOG.md"
 else
   base="${1:?usage: check-change.sh staged | <base ref>}"

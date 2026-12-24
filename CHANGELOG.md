@@ -5,6 +5,12 @@ Notable changes, newest first. Format loosely follows
 
 ## [Unreleased]
 
+- **Every push runs the code review gate once the repository hooks are
+  installed.** A pre-push hook runs the docs, changelog and test checks plus a
+  CodeRabbit review of the outgoing changes, and refuses the push while a
+  finding at minor or above is open; this is contributor tooling, so nothing
+  changes in the app. (no visible change)
+
 - **Ollama Cloud models whose tool support is unknown are disabled.** A cloud
   model is only selectable when its capabilities say it can call tools, and the
   row explains why when they do not.

@@ -13,15 +13,21 @@ Run each of these. A change is not finished while one fails or is skipped.
 | 1. Tests | `cargo test`, and `(cd app/src-tauri && cargo test)` | a behaviour you changed broke |
 | 2. Window test, if the window changed | `(cd app && npx vite build && node --test tests/ui.test.mjs)` | the window no longer does what it says |
 | 3. Docs | `python3 scripts/check-docs.py` | a tool, command or link in the docs no longer exists |
-| 4. Changelog | a line under `[Unreleased]` in `CHANGELOG.md` | a behaviour changed and nothing says so |
+| 4. Changelog | a line under `[Unreleased]` in `CHANGELOG.md` | a change touches `src/`, `app/src/` or `app/src-tauri/src/` and nothing says so |
 | 5. The doc that owns the topic | find it in `docs/agents/skills/keeping-docs-current.md` | the prose still describes the old behaviour |
 | 5a. The changelog entry and its GIF | one entry per change, with a GIF, as in `docs/agents/skills/changelog-and-gifs.md` | a change has no entry, its entry has no explanation, or it shows nothing |
 | 5b. Other docs and GIFs made stale | the table in that skill | a doc or a GIF still shows the old behaviour |
 | 5c. Operations, if a tool, prompt, rule or model changed | `scripts/eval-models.sh -n 15 all`, as in `docs/agents/skills/validating-operations.md` | any model fails any run, or a tool has no scenario |
 | 6. Agent instructions | `sh scripts/sync-agents.sh --check` | `AGENTS.md` or a skill changed and the copies are stale |
+| 7. Code review | `sh scripts/code-review.sh` after committing, or `coderabbit review --agent --gate minor --uncommitted --include-untracked` while uncommitted, as in `docs/agents/skills/code-review.md` | any check fails or CodeRabbit finds an issue at minor or above |
 
 Steps 3 to 5 are not a follow-up task and are not left for the user. They are
 part of the change. Do them before you report the work as done.
+
+Step 7 runs automatically in `.githooks/pre-push` once
+`scripts/install-hooks.sh` has been run. Never push with
+`git push --no-verify` or `BCM_SKIP_REVIEW=1` unless the user says so in the
+session; fix every finding at minor or above and re-run the gate first.
 
 ## Two rules for anything a person uses
 
@@ -66,6 +72,7 @@ part of the change. Do them before you report the work as done.
 | `scripts/record-operation.py` | records a run on the store as a GIF for a changelog entry |
 | `app/scripts/record-gifs.mjs` | records the window as a GIF per changelog entry |
 | `scripts/sync-agents.sh` | generates every client's instructions and skill copies |
+| `scripts/code-review.sh` | the pre-push review gate: checks, tests and CodeRabbit |
 
 ## Build and test
 
@@ -219,6 +226,8 @@ is in `docs/decisions/0001-local-model-is-7b.md`, and the catalog is described i
 
 ## Releasing
 
+Releases are cut by hand: pushing to `main` does not create one, because
+`.github/workflows/release.yml` runs only for a `v*` tag (or manual dispatch).
 Bumping versions means four files: `Cargo.toml`, `app/src-tauri/Cargo.toml`,
 `app/src-tauri/tauri.conf.json`, `app/package.json`. Then tag `v<version>` and
 push the tag.
@@ -268,9 +277,9 @@ the table at the top of this file. The owner of each fact is in
 
 Agent instructions have one source: `AGENTS.md` and `docs/agents/skills/*.md`.
 `scripts/sync-agents.sh` writes the per-client files and the hook re-runs it, so
-the copies cannot drift; edit the source, not a generated file. The hook is only
-active after `scripts/install-hooks.sh` has been run, so run the `--check`
-yourself when you have not.
+the copies cannot drift; edit the source, not a generated file. Both hooks
+(`pre-commit` and `pre-push`) are active only after `scripts/install-hooks.sh`
+has been run, so run the `--check` yourself when you have not.
 
 ## Where knowledge belongs
 
